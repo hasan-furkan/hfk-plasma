@@ -267,7 +267,7 @@ PlasmoidItem {
             T { id: share; x: 46; anchors.verticalCenter: parent.verticalCenter; text: Style.pct(bar.d.battery); font.weight: Font.DemiBold; color: battery.tint }
         }
 
-        Component { id: launcherBody; LauncherPanel { d: bar.d; dock: bar; tallest: panelShell.above } }
+        Component { id: launcherBody; LauncherPanel { d: bar.d; dock: bar; look: theme; tallest: panelShell.above } }
         Component { id: systemBody; SystemPanel { d: bar.d; dock: bar } }
         Component { id: musicBody; MusicPanel { d: bar.d; dock: bar } }
         Component { id: soundBody; SoundPanel { d: bar.d; dock: bar; look: capsule } }

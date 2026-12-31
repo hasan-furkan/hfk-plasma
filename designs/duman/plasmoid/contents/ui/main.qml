@@ -63,7 +63,7 @@ PlasmoidItem {
             sound: [Style.sound, soundBody], network: [Style.sound, networkBody], bluetooth: [Style.sound, bluetoothBody], calendar: [Style.sound, calendarBody], music: [Style.music, musicBody],
             notifications: [Style.sound, notesBody], clipboard: [Style.sound, clipBody], devices: [Style.disk, devicesBody], background: [Style.accent, backBody], tray: [Style.accent, trayBody],
             program: [Style.accent, programBody], dock: [Style.accent, dockBody], appearance: [Style.accent, appearanceBody] })
-        Component { id: launcherBody; LauncherPanel { d: bar.d; dock: bar; tallest: panelShell.above } }
+        Component { id: launcherBody; LauncherPanel { d: bar.d; dock: bar; look: theme; tallest: panelShell.above } }
         Component { id: systemBody; SystemPanel { d: bar.d; watch: bar.watch; part: bar.part } }
         Component { id: cpuBody; LoadPanel { title: Lang.t("CPU"); value: bar.d.cpu; temp: bar.d.cpuTemp; history: bar.d.cpuHistory; tint: Style.cpu; entries: bar.d.topCpu } }
         Component { id: gpuBody; LoadPanel { title: Lang.t("GPU"); value: bar.d.gpu; temp: bar.d.gpuTemp; history: bar.d.gpuHistory; tint: Style.gpu; hot: bar.watch.gpuLimit

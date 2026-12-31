@@ -116,6 +116,7 @@ QtObject {
     readonly property var notifications: notificationsLoader.item
     readonly property var clipboard: clipboardLoader.item
     readonly property var devices: devicesLoader.item
+    readonly property var session: sessionLoader.item            // lock, sleep, log out, restart, shut down
     readonly property var appearance: appearanceLoader.item      // the picker; loaded when its panel opens for the first time
     function serviceFile(name) { return (demo ? "services/demo/" : "services/") + name + ".qml" }
     readonly property Loader soundLoader: Loader { source: d.serviceFile("Sound") }
@@ -125,6 +126,7 @@ QtObject {
     readonly property Loader notificationsLoader: Loader { source: d.serviceFile("Notifications") }
     readonly property Loader clipboardLoader: Loader { source: d.serviceFile("Clipboard") }
     readonly property Loader devicesLoader: Loader { source: d.serviceFile("Devices") }
+    readonly property Loader sessionLoader: Loader { source: d.serviceFile("Session") }
     readonly property var choices: choicesLoader.item            // what holds for all themes at once: choices.videos, choices.setVideos(on)
     readonly property Loader choicesLoader: Loader { source: d.serviceFile("Choices") }
     readonly property Loader appearanceLoader: Loader { active: false; source: d.serviceFile("Appearance") }

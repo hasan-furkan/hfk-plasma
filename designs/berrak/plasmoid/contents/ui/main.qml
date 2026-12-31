@@ -54,7 +54,7 @@ PlasmoidItem {
 
         readonly property var bodies: ({ launcher: launcherBody, system: systemBody, sound: soundBody, calendar: calendarBody, music: musicBody,
             network: networkBody, bluetooth: bluetoothBody, devices: devicesBody, clipboard: clipBody, notifications: notesBody, background: backBody, tray: trayBody, program: programBody, dock: dockBody, appearance: appearanceBody })
-        Component { id: launcherBody; LauncherPanel { d: bar.d; dock: bar; tallest: panelShell.above } }
+        Component { id: launcherBody; LauncherPanel { d: bar.d; dock: bar; look: theme; tallest: panelShell.above } }
         Component { id: systemBody; SystemPanel { d: bar.d; part: bar.group.part } }
         Component { id: soundBody; SoundPanel { d: bar.d; look: theme } }
         Component { id: calendarBody; CalendarPanel { d: bar.d } }

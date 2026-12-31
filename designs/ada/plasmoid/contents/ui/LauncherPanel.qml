@@ -1,20 +1,23 @@
 import QtQuick
 import "core/i18n.js" as Lang
+import "core/ui" as Ui
 // The grid rises above; the search field lies in the strip, beside the button that opened it.
 FocusScope {
     id: p
     property var d
     property var dock
+    required property var look
     readonly property var list: d.apps || []
     property int rows: 3
     property real tallest: 10000         // room above the dock
-    readonly property int shownRows: Math.max(1, Math.min(rows, Math.floor((tallest - 28) / 108)))
+    readonly property int shownRows: Math.max(1, Math.min(rows, Math.floor((tallest - 28 - power.height) / 108)))
     function fit() { if (!d.appQuery) rows = Math.max(2, Math.min(4, Math.ceil(list.length / 5))) }
     onListChanged: fit()
-    implicitHeight: 18 + shownRows * 108 + 10
+    implicitHeight: 18 + shownRows * 108 + 10 + power.height
     Component.onCompleted: { d.appQuery = ""; fit(); input.forceActiveFocus() }
     Component.onDestruction: d.appQuery = ""
     function run(i) { if (i >= 0 && i < list.length) { d.launchApp(list[i].id); dock.close() } }
+    Ui.SessionRow { id: power; look: p.look; session: p.d.session; x: 20; y: grid.y + grid.height + 4; width: p.width - 40; onChosen: p.dock.close(); onBack: input.forceActiveFocus() }
     GridView {
         id: grid
         x: 20; y: 18; width: 5 * 108; height: p.shownRows * 108
@@ -54,7 +57,7 @@ FocusScope {
             onTextChanged: { p.d.appQuery = text; grid.currentIndex = 0 }
             Keys.onReturnPressed: p.run(grid.currentIndex)
             Keys.onEnterPressed: p.run(grid.currentIndex)
-            Keys.onDownPressed: grid.moveCurrentIndexDown()
+            Keys.onDownPressed: { const i = grid.currentIndex; grid.moveCurrentIndexDown(); if (grid.currentIndex === i) power.enter() }
             Keys.onUpPressed: grid.moveCurrentIndexUp()
             Keys.onTabPressed: grid.moveCurrentIndexRight()
             Keys.onRightPressed: e => { if (cursorPosition === text.length) grid.moveCurrentIndexRight(); else e.accepted = false }

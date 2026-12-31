@@ -1,18 +1,20 @@
 import QtQuick
 import "core/i18n.js" as Lang
+import "core/ui" as Ui
 FocusScope {
     id: p
     property var d
     property var dock
+    required property var look
     readonly property int cols: 6
     readonly property int cw: 108
     readonly property int ch: 112
     readonly property var list: d.apps || []
     property int rows: 4
     property real tallest: 10000         // room above the dock
-    readonly property int shownRows: Math.max(1, Math.min(rows, Math.floor((tallest - 112) / ch)))
+    readonly property int shownRows: Math.max(1, Math.min(rows, Math.floor((tallest - 112 - power.height) / ch)))
     implicitWidth: cols * cw + 40
-    implicitHeight: 92 + shownRows * ch + 20
+    implicitHeight: 92 + shownRows * ch + 20 + power.height
     function fit() { if (!d.appQuery && list.length) rows = Math.max(2, Math.min(4, Math.ceil(list.length / cols))) }
     onListChanged: fit()
     Component.onCompleted: { d.appQuery = ""; fit(); input.forceActiveFocus() }
@@ -30,7 +32,7 @@ FocusScope {
         onTextChanged: { p.d.appQuery = text; grid.currentIndex = 0 }
         Keys.onReturnPressed: p.start(grid.currentIndex)
         Keys.onEnterPressed: p.start(grid.currentIndex)
-        Keys.onDownPressed: grid.moveCurrentIndexDown()
+        Keys.onDownPressed: { const i = grid.currentIndex; grid.moveCurrentIndexDown(); if (grid.currentIndex === i) power.enter() }
         Keys.onUpPressed: grid.moveCurrentIndexUp()
         Keys.onTabPressed: grid.moveCurrentIndexRight()
         Keys.onRightPressed: e => { if (cursorPosition === text.length) grid.moveCurrentIndexRight(); else e.accepted = false }
@@ -40,6 +42,7 @@ FocusScope {
     }
     Label { y: 22; height: 42; anchors.right: parent.right; anchors.rightMargin: 36; verticalAlignment: Text.AlignVCenter; color: Style.soft; text: p.list.length ? Lang.n(p.list.length, "{n} program", "{n} programs") : "" }
     Rectangle { x: 32; y: 76; width: p.width - 64; height: 1; color: Style.line }
+    Ui.SessionRow { id: power; look: p.look; session: p.d.session; x: 20; y: grid.y + grid.height + 8; width: p.width - 40; onChosen: p.dock.close(); onBack: input.forceActiveFocus() }
     GridView {
         id: grid
         x: 20; y: 88; width: p.cols * p.cw; height: p.shownRows * p.ch

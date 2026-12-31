@@ -1,20 +1,22 @@
 import QtQuick
 import "core/i18n.js" as Lang
+import "core/ui" as Ui
 FocusScope {
     focus: true
     id: p
     property var d
     property var dock
+    required property var look
     readonly property int cols: 6
     readonly property int cell: 108
     readonly property var list: d.apps || []
     property int rows: 2
     property real tallest: 10000         // room above the dock
-    readonly property int shownRows: Math.max(1, Math.min(rows, Math.floor((tallest - 116) / cell)))
+    readonly property int shownRows: Math.max(1, Math.min(rows, Math.floor((tallest - 116 - power.height) / cell)))
     function fit() { if (!d.appQuery) rows = Math.max(2, Math.min(4, Math.ceil(list.length / cols))) }
     onListChanged: fit()
     implicitWidth: cols * cell + 40
-    implicitHeight: 96 + shownRows * cell + 20
+    implicitHeight: 96 + shownRows * cell + 20 + power.height
     Component.onCompleted: { d.appQuery = ""; fit(); input.forceActiveFocus() }
     Component.onDestruction: d.appQuery = ""
     function start(i) { if (i >= 0 && i < list.length) { d.launchApp(list[i].id); dock.close() } }
@@ -29,7 +31,7 @@ FocusScope {
         onTextChanged: { p.d.appQuery = text; grid.currentIndex = 0 }
         Keys.onReturnPressed: p.start(grid.currentIndex)
         Keys.onEnterPressed: p.start(grid.currentIndex)
-        Keys.onDownPressed: grid.moveCurrentIndexDown()
+        Keys.onDownPressed: { const i = grid.currentIndex; grid.moveCurrentIndexDown(); if (grid.currentIndex === i) power.enter() }
         Keys.onUpPressed: grid.moveCurrentIndexUp()
         Keys.onTabPressed: grid.moveCurrentIndexRight()
         Keys.onRightPressed: e => { if (cursorPosition === text.length) grid.moveCurrentIndexRight(); else e.accepted = false }
@@ -38,6 +40,7 @@ FocusScope {
         Txt { x: 8; anchors.verticalCenter: parent.verticalCenter; visible: !input.text; text: Lang.t("Search programs"); color: Style.faint; font.pixelSize: 32; font.letterSpacing: -0.8 }
     }
     Txt { id: count; anchors.right: parent.right; anchors.rightMargin: 32; y: 61 - baselineOffset; text: input.text ? Lang.n(p.list.length, "{n} result", "{n} results") : Lang.n(p.list.length, "{n} program", "{n} programs"); color: Style.soft; font.weight: Font.Normal }
+    Ui.SessionRow { id: power; look: p.look; session: p.d.session; x: 20; y: grid.y + grid.height + 8; width: p.width - 40; onChosen: p.dock.close(); onBack: input.forceActiveFocus() }
     GridView {
         id: grid
         x: 20; y: 96; width: p.cols * p.cell; height: p.shownRows * p.cell
