@@ -36,7 +36,8 @@ cd hfk-plasma
 No root and no build. Everything goes into your home folder. Your settings are backed up before the first theme is put on.
 
 **You need** KDE Plasma 6 on Wayland and Python 3.9 or newer. The themes are developed and tested on Plasma 6.6 (Kubuntu).
-Other versions may work; if something is missing, the installer names it and stops before it changes anything.
+Other versions may work. If something the dock cannot do without is missing, the installer names it and stops before it
+changes anything. If only one panel would stay empty, it says which part is missing and goes on.
 
 **Fonts** are optional: IBM Plex, Ubuntu Sans and Space Grotesk. Without them your system font is used.
 
@@ -61,7 +62,7 @@ If the terminal does not find the command, log in again or write `~/.local/bin/h
 | `hfk-plasma restore` | puts your old desktop back, the themes stay installed |
 | `hfk-plasma uninstall` | puts your old desktop back and removes everything |
 
-`restore` also works from a text console (Ctrl+Alt+F3), should the desktop ever not come up.
+`restore` also works from a text console (Ctrl+Alt+F3), should the desktop ever not come up. You then see your old desktop after the next login.
 
 ## Update
 
@@ -83,7 +84,9 @@ Your old desktop comes back. The backups of your settings stay in `~/.local/shar
   Every other language gets English.
 - **Maximised windows.** Duman takes on the colour of the window above it when that window is maximised. For this it looks at
   the lowest two rows of pixels of that window for a moment. Only the colour is kept, in memory. Nothing is saved or sent.
-- **Music.** The music piece works with every player that announces itself to the desktop, browsers included.
+- **Music.** The music piece works with every player that announces itself to the desktop, browsers included. Some players
+  give the cover as a web address; the picture is then loaded from there. Nothing else in the
+  docks goes online by itself.
 - **If the dock does not appear** after the installation, log out and in again. If it is still missing, run
   `hfk-plasma restore` and open an issue with your Plasma version.
 
