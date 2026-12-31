@@ -33,6 +33,13 @@ function groupsOf(cells) {
     }
     return { colours: colours, sizes: sizes }
 }
+// a narrow strip of icons at the very side of the window (WhatsApp: 64 px) is a part of its own, though the same width further in would not be. Its cells
+function barOf(cells, c) {
+    var n = cells.length, left = 0, right = 0
+    while (left < n && cells[left] >= 0 && far(cells[left], c) <= 6) ++left
+    while (right < n && cells[n - 1 - right] >= 0 && far(cells[n - 1 - right], c) <= 6) ++right
+    return Math.max(left, right)
+}
 // a page with pictures along the edge: its own colour shows at both ends and between them. -1 = none, the edge is all picture
 function pageOf(cells, all) {
     var n = cells.length, end = Math.ceil(n * 0.04), g, i, left, right
@@ -46,7 +53,7 @@ function pageOf(cells, all) {
 // [{ from, to, colour }] with places from 0 to 1, or [] when the edge is all picture or empty
 function parts(data, w) {
     var cells = cellsOf(data, w), all = groupsOf(cells), real = [], sum = 0, i, g, k, x, s, n = cells.length
-    for (i = 0; i < all.sizes.length; ++i) if (all.sizes[i] * CELL >= Math.max(SHORT, w * 0.04)) { real.push(all.colours[i]); sum += all.sizes[i] }
+    for (i = 0; i < all.sizes.length; ++i) if (all.sizes[i] * CELL >= Math.max(SHORT, w * 0.04) || barOf(cells, all.colours[i]) * CELL >= SHORT) { real.push(all.colours[i]); sum += all.sizes[i] }
     if (!real.length || all.sizes[0] < n * 0.3 || sum < n * 0.6) { x = pageOf(cells, all); return x < 0 ? [] : [{ from: 0, to: 1, colour: colour(x) }] }
     // runs of cells: colour of the run and its first cell
     var hue = [], start = []
