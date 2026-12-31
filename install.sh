@@ -131,6 +131,7 @@ fi
 if [ -n "$theme" ]; then
   line changing "$theme"
   out=$("$bin/hfk-plasma" use "$theme" 2>&1) || { line partly >&2; echo "$out" >&2; exit 1; }
+  [ ! -f "$HOME/.local/share/hfk-plasma/themes/$theme/old-version-runs" ] || line update
 else
   [ ! -s "$HOME/.local/share/hfk-plasma/current" ] || line update
   setsid -f "$bin/hfk-plasma" picker >/dev/null 2>&1 </dev/null
