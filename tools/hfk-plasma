@@ -1,0 +1,951 @@
+#!/usr/bin/env python3
+"""hfk-plasma: HFK Plasma, installs desktop themes for KDE Plasma 6, changes between them and takes them off again. Writes only into the home folder."""
+# How it works, for whoever changes this file:
+# - `install` copies everything whose name carries the theme. `use <theme>` changes the shared files and keys. `restore` puts those back.
+# - A backup (backup/) is a full copy of each file from before our first change, made beside its place and moved there when whole. index.json names the first copies and never changes;
+#   more.json names what joined later (backup/more) and how far we came: touched = our panel script was sent, restart = Plasma still has to be restarted, bar = the panel our dock stands for.
+#   Without `touched` (more.json was lost) the panels count as changed. missing() checks all of it before anything is taken off.
+# - installed.json: every place `install` writes to, noted before the first write, with a hash of each file it put there. A file with another hash was changed or added by somebody else: it is copied to a backup-foreign-* folder before it is replaced or deleted. No list or no hash = everything is copied.
+# - active-id: which backup belongs to the change in progress (`id` in its index.json). When backup/ is gone, a restored one is taken by itself only if it is that one: `restore` was ended just before its last line.
+# - backup-before-restore-<time>: the desktop as it was just before `restore`. backup-restored-<time>: a backup that has been given back.
+# - Used by the picker (core/services/Appearance.qml): `--json` tells what there is and how a change goes, `--start <theme>` starts a change outside Plasma, `--seen` forgets a failure. `--wait <command>` waits for its turn instead of giving up; `--notify` opens the picker's window when a change has failed.
+# - `--watch` is started by a systemd path unit when kdeglobals or plasmarc changes: a theme chosen in System Settings > Global Theme or Plasma Style is put on, one of KDE's own takes ours off.
+# - Messages: English here, other languages in TEXTS near the end. say() picks one; it is never two at once.
+# - From the copies only what we own is put back, key by key, because other programs write the same files. Whole files: the Plasma layout and Dolphin's tool bar.
+import ast, configparser, fcntl, filecmp, hashlib, json, os, re, shutil, signal as signals, subprocess, sys, time
+from pathlib import Path
+H = Path.home(); CFG = H/'.config'; SH = H/'.local/share'   # other XDG folders are refused in main(): KDE, systemd and the docks would each have to agree on them
+OWN = SH/'hfk-plasma'; BACK = OWN/'backup'; UNIT = 'plasma-plasmashell.service'
+LAYOUT = 'plasma-org.kde.plasma.desktop-appletsrc'
+FIRST = [LAYOUT, 'plasmashellrc', 'plasmarc', 'kdeglobals', 'konsolerc']   # index.json: names under .config, copies lie flat in backup/
+GTK = ['.config/gtk-3.0', '.config/gtk-4.0']; IMPORT = "@import 'hfk-window.css';"
+BAR = '.local/share/kxmlgui5/dolphin/dolphinui.rc'
+KG = '.config/kdeglobals'
+GROUPS = {KG: ('Colors:', 'ColorEffects:', 'WM'), '.config/plasmashellrc': ('PlasmaViews',)}   # groups we own as a whole
+LOCK = '.config/kscreenlockerrc'; LOCKKEYS = [('Greeter', 'WallpaperPlugin'), ('Greeter][Wallpaper][org.kde.image][General', 'Image')]   # only the picture; when and whether it locks is the user's
+LNF = ('KDE', 'LookAndFeelPackage')   # what System Settings calls the global theme
+ALWAYS = {KG: [('General', 'ColorScheme'), ('Icons', 'Theme'), LNF], '.config/plasmarc': [('Theme', 'name')], '.config/konsolerc': [('Desktop Entry', 'DefaultProfile')], LOCK: LOCKKEYS}
+# KDE's background service writes these from our font, icon theme and button order: put back after it has reacted
+GTKINI = [('Settings', k) for k in ('gtk-icon-theme-name', 'gtk-font-name', 'gtk-decoration-layout')]
+LINES = {'.gtkrc-2.0': ('gtk-icon-theme-name', 'gtk-font-name'), '.config/gtkrc-2.0': ('gtk-icon-theme-name', 'gtk-font-name'),
+         '.config/xsettingsd/xsettingsd.conf': ('Net/IconThemeName', 'Gtk/FontName', 'Gtk/DecorationLayout')}
+GSET = [('org.gnome.desktop.interface', k) for k in ('icon-theme', 'font-name', 'document-font-name', 'monospace-font-name')] + [('org.gnome.desktop.wm.preferences', 'button-layout')]
+
+class Fail(Exception): pass
+class Half(Fail): pass   # the panels may have changed, and Plasma does not tell
+ANYWAY = '--allow-missing' in sys.argv   # go back although a part of the backup is lost
+def language():
+    """the language of the messages, by the rules of POSIX, gettext and KDE: the first of LC_ALL, LC_MESSAGES and LANG that is set; unless that is C, the list in LANGUAGE goes before it.
+    With none of them set (a bare console), what System Settings has written down. 'en' for everything TEXTS does not have"""
+    here = next((v for k in ('LC_ALL', 'LC_MESSAGES', 'LANG') if (v := os.environ.get(k))), ''); wanted = os.environ.get('LANGUAGE', '')
+    if not here:
+        try: c = Conf(CFG/'plasma-localerc')
+        except (OSError, ValueError): return 'en'
+        value = lambda group, key: (c.line(group, key) or '=').split('=', 1)[1].strip()
+        wanted = wanted if value('Formats', 'LANG') and wanted else value('Translations', 'LANGUAGE'); here = value('Formats', 'LANG') or wanted.split(':')[0]
+    if re.fullmatch(r'(C|POSIX)?([.@].*)?', here): return 'en'
+    for l in (wanted or here).split(':'):
+        l = re.split('[.@]', l)[0]
+        for x in (l, l.split('_')[0]):
+            if x in TEXTS or x in ('en', 'C'): return x if x in TEXTS else 'en'
+    return 'en'
+def say(message, *values): return TEXTS.get(language(), {}).get(message, message).format(*values)
+failed = []; state = {}
+# the picker gets the codes and has its own texts for them (core/ui/appearance.js)
+STEPS = {'backup': 'backup', 'dock': 'dock', 'colours': 'colors and fonts', 'frame': 'window frame', 'terminal': 'terminal', 'dolphin': 'Dolphin', 'gtk': 'GTK programs', 'icons': 'icons', 'lock': 'lock screen', 'herdr': 'Herdr',
+         'wallpaper': 'wallpaper', 'restart': 'restart of Plasma', 'windows': 'maximized windows', 'layout': 'panel layout', 'settings': 'terminal and Dolphin settings', 'files': 'GTK and Dolphin files', 'plasma': 'Plasma', 'derived': 'GTK settings'}
+def said(codes): return ', '.join(say(STEPS[c]) if c in STEPS else c for c in codes)
+def tell(**k):
+    """the state of a change, for the picker: {target, state: running | done | partly | failed, step, failed, time, pid}"""
+    if k.get('state') == 'running': state.clear()
+    state.update(k)
+    try: state and write(OWN/'status.json', json.dumps(state))
+    except OSError: pass   # a full disk must not keep us from the work itself
+def step(code, f, *a):
+    """runs one step; a failure is reported and the rest goes on"""
+    if state: tell(step=code)
+    try: f(*a); return True
+    except Exception as e: failed.append(code); print(say('This step failed: {} ({})', said([code]), str(e).strip() or type(e).__name__), file=sys.stderr); return False
+
+def run(*c, **k):
+    try: return subprocess.run(c, capture_output=True, text=True, timeout=k.pop('timeout', 30), **k)
+    except (FileNotFoundError, subprocess.TimeoutExpired) as e: return subprocess.CompletedProcess(c, 1, '', str(e))
+def write(p, data):
+    """in one move, and only when something changes: nobody ever reads half a file. A link (dotfiles) stays a link, its target is written"""
+    data = data.encode() if isinstance(data, str) else data
+    if p.is_symlink(): p = p.resolve()
+    if p.exists() and p.read_bytes() == data: return False
+    p.parent.mkdir(parents=True, exist_ok=True); t = p.with_name(p.name + '.hfk-new')
+    try:
+        t.write_bytes(data)
+        if p.exists(): shutil.copymode(p, t)
+        os.replace(t, p); return True
+    except OSError:
+        if t.is_file(): t.unlink()
+        raise
+def beside(p): return p.with_name(p.name + '.hfk-new'), p.with_name(p.name + '.hfk-old')
+def clear(p): shutil.rmtree(p, ignore_errors=True) if p.is_dir() and not p.is_symlink() else p.unlink(missing_ok=True)
+def stage(src, dst):
+    """puts a whole new version (folder, file or text) beside dst; commit() changes the two. Until then nothing in use is different"""
+    new, old = beside(dst); dst.parent.mkdir(parents=True, exist_ok=True); clear(new)
+    if old.exists() and not dst.exists(): old.rename(dst)   # we were ended between the two moves of commit()
+    if not isinstance(src, Path): new.write_bytes(src.encode() if isinstance(src, str) else src)
+    elif not src.is_dir(): shutil.copy2(src, new)
+    else: shutil.copytree(src, new, symlinks=dst.parent.name == 'icons')
+    if dst.parent.name == 'icons':   # links into /usr/share/icons/breeze-dark; where that is elsewhere, the icon comes through Inherits
+        for l in new.rglob('*'):
+            if l.is_symlink() and not l.exists(): l.unlink()
+    return new
+def commit(dst):
+    new, old = beside(dst)
+    if not new.is_dir(): os.replace(new, dst); return
+    clear(old)
+    if dst.exists() or dst.is_symlink(): dst.rename(old)
+    new.rename(dst); clear(old)
+def free(p):
+    """a name nothing has yet: moving a folder onto another one would put it inside"""
+    return next(q for i in range(1, 999) if not (q := p if i == 1 else p.with_name(f'{p.name}-{i}')).exists())
+def stamped(name): return free(OWN/time.strftime(name + '-%Y%m%d-%H%M%S'))
+def text(p): return p.read_text(errors='replace') if p.exists() else ''
+def same(a, b):
+    c = filecmp.dircmp(a, b); _, differ, broken = filecmp.cmpfiles(a, b, c.common_files, False)
+    return not (c.left_only or c.right_only or c.funny_files or differ or broken) and all(same(a/d, b/d) for d in c.common_dirs)
+def buttons(p):
+    """the buttons of Dolphin's tool bar: Dolphin rewrites the rest of our file at its first start"""
+    bar = re.search(r'<ToolBar[^>]*name="mainToolBar".*?</ToolBar>', p.read_text(errors='replace') if p.exists() else '', re.S)
+    return re.findall(r'<Action[^>]*name="([^"]+)"', bar[0]) if bar else None
+def names(): return sorted(p.name for p in (OWN/'themes').glob('*') if (p/'panel-height').exists() and not p.name.endswith(('.hfk-new', '.hfk-old')))
+def now(): return text(OWN/'current').strip()
+def active(): return bool(now()) or 'org.hfk.dock.' in text(CFG/LAYOUT)
+def read(file, group, key):
+    """a setting as KDE sees it. '' = not set; that it could not be read is something else"""
+    r = run('kreadconfig6', '--file', file, '--group', group, '--key', key)
+    if r.returncode: raise Fail(say('a setting could not be read: {} {}', file, key))
+    return r.stdout.strip()
+
+# ---- KDE settings files
+class Conf:
+    """groups in file order, each a list of raw lines; nested groups are written a][b as in keys.tsv"""
+    def __init__(self, path):
+        self.g = {}; cur = ''
+        for l in (path.read_text().split('\n') if path and path.exists() else []):
+            m = re.fullmatch(r'\[(.+)\]', l.strip())
+            if m: cur = m[1]; self.g.setdefault(cur, [])
+            elif l.strip(): self.g.setdefault(cur, []).append(l)
+    @staticmethod
+    def at(lines, key): return next((i for i, l in enumerate(lines) if re.match(re.escape(key) + r'(\[\$\w+\])?\s*(=|$)', l)), None)
+    def line(self, group, key):
+        l = self.g.get(group, []); i = self.at(l, key); return None if i is None else l[i]
+    def group(self, name):   # new groups and keys go where KDE would sort them
+        if name not in self.g:
+            items = list(self.g.items()); k = lambda n: n.replace('][', '\x1d'); i = next((i for i, (n, _) in enumerate(items) if k(n) > k(name)), len(items))
+            items.insert(i, (name, [])); self.g = dict(items)
+        return self.g[name]
+    def put(self, group, key, line):
+        if line is None:
+            l = self.g.get(group, []); i = self.at(l, key)
+            if i is not None: l.pop(i)
+            if group in self.g and not l and i is not None: del self.g[group]
+            return
+        l = self.group(group); i = self.at(l, key)
+        if i is None: l.insert(next((i for i, x in enumerate(l) if x > line), len(l)), line)
+        else: l[i] = line
+    def text(self): return '\n'.join((f'[{n}]\n' if n else '') + ''.join(x + '\n' for x in l) for n, l in self.g.items())
+
+def signal(path, name, *a): run('gdbus', 'emit', '--session', '--object-path', path, '--signal', name, *a)
+def edit(rel, change):
+    """change(conf) works on the file; it is written only when something differs, then KDE's own change signal goes out"""
+    p = H/rel; c = Conf(p); old = {n: list(l) for n, l in c.g.items()}; change(c)
+    if c.g == old: return False
+    if c.g or p.is_symlink() or (p.exists() and had(rel)): write(p, c.text())
+    elif p.exists(): p.unlink()   # there was no such file before us
+    sent = {}
+    for n in {*old, *c.g}:
+        k = {re.split(r'=|\[\$', l)[0] for l in set(old.get(n, [])) ^ set(c.g.get(n, []))}
+        if k: sent[n] = k
+    ay = lambda s: '[' + ', '.join(f'byte {b}' for b in s.encode()) + ']'
+    if rel.startswith('.config/') and sent:
+        signal('/' + p.name, 'org.kde.kconfig.notify.ConfigChanged', '{' + ', '.join(f"'{n.replace('][', chr(29))}': [{', '.join(ay(x) for x in sorted(k))}]" for n, k in sent.items()) + '}')
+    return True
+
+# ---- backup
+def js(p):
+    try: return json.loads(p.read_text()) if p.exists() else {}
+    except ValueError:
+        if ANYWAY: return {}
+        raise Fail(say('this file is damaged: {}', p))
+def listed(): return js(BACK/'index.json') or {'files': [f for f in FIRST if (BACK/f).exists()], 'known': FIRST}
+def extra():
+    e = js(BACK/'more.json')
+    if not e and ANYWAY: e = {'files': {rel: (BACK/'more'/rel).exists() for rel in joining()}, 'keys': our_keys()}
+    return {'files': {}, 'keys': {}, 'gsettings': {}, **e}
+def note(**k): write(BACK/'more.json', json.dumps({**extra(), **k}, indent=1))
+def covered(rel): return rel.removeprefix('.config/') in listed()['known'] or rel in extra()['files']
+def copy_of(rel):
+    """the user's own version of a file, None when there was none"""
+    b = listed(); n = rel.removeprefix('.config/'); e = extra()['files']
+    if n in b['known']: p, there = BACK/n, n in b['files']
+    elif rel in e: p, there = BACK/'more'/rel, e[rel]
+    else: raise Fail(say('not in the backup: {}', rel))
+    return p if there and (p.exists() or not ANYWAY) else None
+def had(rel):
+    try: return bool(copy_of(rel))
+    except Fail: return False
+def missing():
+    """the files a backup should have and does not"""
+    index, more = BACK/'index.json', BACK/'more.json'
+    if not index.exists(): return [index]
+    try: b = js(index)
+    except Fail: return [index]
+    try: e = extra()
+    except Fail: return [more]
+    if not more.exists(): return [more]
+    return [BACK/f for f in b['files'] if not (BACK/f).exists()] + [BACK/'more'/f for f, there in e['files'].items() if there and not (BACK/'more'/f).exists()]
+def have_backup():
+    """is there a backup to go back to? One with a hole stops here, before anything is taken off"""
+    if not BACK.exists():
+        old = used('index.json'); i = text(OWN/'active-id'); same = [p for p in old if i and i in text(p/'index.json')]
+        if not active() or same and not now(): return False   # the second: given back to the end; a dock of ours in the layout is the user's own
+        if old and not same and not ANYWAY:   # an older one is from another time: what the user has changed since is not in it
+            raise Fail(say('The backup is missing: {}. Nothing was changed. There is an older one, without what you changed after it: {}. To go back to that one: hfk-plasma restore --allow-missing', BACK, old[-1]))
+        if old:
+            t = beside(BACK)[0]; clear(t); shutil.copytree((same or old)[-1], t); t.rename(BACK)
+            if not same: print(say('The backup was lost, the one used last was taken instead: {}', old[-1].name))
+    elif not (BACK/'index.json').exists() and not active(): return False
+    if not ANYWAY and (lost := ', '.join(map(str, missing()))):
+        raise Fail(say('Missing from the backup: {}. Nothing was changed. To go back all the same: hfk-plasma restore --allow-missing (your own settings in that file do not come back)', lost))
+    return True
+def used(f): return sorted(p for p in OWN.glob('backup-restored-*') if (p/f).exists())
+def save_present():
+    """a copy of every file we are about to put back, as it is now: what was changed while a theme was on is not lost"""
+    k = stamped('backup-before-restore'); e = extra()
+    for rel in dict.fromkeys(['.config/' + f for f in FIRST] + list(e['files']) + list(e['keys']) + [g + f for g in GTK for f in ('/hfk-window.css', '/hfk')]):
+        if (H/rel).is_file(): (k/rel).parent.mkdir(parents=True, exist_ok=True); shutil.copy2(H/rel, k/rel)
+        elif (H/rel).is_dir(): shutil.copytree(H/rel, k/rel, dirs_exist_ok=True)
+    return k
+
+def keys_of(n):
+    """keys of a window set: {file: {(group, key): raw line}}"""
+    out = {}
+    for l in (OWN/'themes'/n/'windows/keys.tsv').read_text().splitlines():
+        if l and l[0] != '#':
+            f, g, k, v = l.split('\t'); out.setdefault(f, {})[g, k] = f'{k}={v.replace("@HOME@", str(H))}'
+    return out
+
+def all_sets(): return {m: keys_of(m) for m in names() if (OWN/'themes'/m/'windows/keys.tsv').exists()}
+def joining(sets=()): return dict.fromkeys([*(sets or [r for s in all_sets().values() for r in s]), *(g + f for g in GTK for f in ('/gtk.css', '/settings.ini')), BAR, LOCK, *LINES])
+def our_keys(old={}):
+    sets = all_sets().values(); rels = {*ALWAYS, *(r for s in sets for r in s)}
+    return {rel: sorted(map(list, {tuple(x) for x in old.get(rel, [])} | set(ALWAYS.get(rel, [])) | {x for s in sets for x in s.get(rel, {})})) for rel in rels} | {r: k for r, k in old.items() if r not in rels}
+def backup(n):
+    """True when it was made now. A new one grows beside its place and gets its name when it is whole and on the disk"""
+    global BACK
+    whole = have_backup()
+    if whole and not active() and not extra().get('touched', True): BACK.rename(stamped('backup-unused')); whole = False   # we were ended before the first change: the desktop has moved on since
+    elif not whole and BACK.exists(): BACK.rename(stamped('backup-partial'))
+    if whole: fill(n, False); return False
+    place = BACK; BACK = beside(place)[0]; clear(BACK); BACK.mkdir(parents=True)
+    try:
+        fill(n, True)
+        for f in BACK.rglob('*'):
+            if f.is_file():
+                with open(f, 'rb') as o: os.fsync(o.fileno())
+        BACK.rename(place); write(OWN/'active-id', js(place/'index.json')['id']); return True
+    finally: BACK = place
+def fill(n, fresh):
+    def clean(copy, rel):
+        c = Conf(copy)
+        for m in sets:
+            for (g, k), l in sets[m].get(rel, {}).items():
+                if c.line(g, k) == l: c.put(g, k, None)
+        write(copy, c.text())
+    if fresh:
+        there = [f for f in FIRST if (CFG/f).exists()]
+        for f in there: shutil.copy2(CFG/f, BACK/f)
+        if 'kdeglobals' in there:
+            c = Conf(BACK/'kdeglobals')
+            if OURS in (c.line(*LNF) or ''): p = seen(); c.put(*LNF, f'{LNF[1]}={p}' if p and not p.startswith(OURS) else None); write(BACK/'kdeglobals', c.text())   # chosen in System Settings: ours, not the user's
+        write(BACK/'index.json', json.dumps({'files': there, 'known': FIRST, 'id': os.urandom(16).hex()})); note(touched=False)
+    e = extra(); before = json.dumps(e); sets = all_sets()
+    # files that joined after the backup was made. Our window frame without a backup: a set of ours was put on by hand, its values are not the user's and are left out
+    deco = Conf(CFG/'kwinrc').line('org.kde.kdecoration2', 'theme'); by_hand = bool(deco) and not covered('.config/kwinrc') and any(deco == x.get('.config/kwinrc', {}).get(('org.kde.kdecoration2', 'theme')) for x in sets.values())
+    if by_hand and fresh:
+        for f in ('kdeglobals', 'konsolerc'):
+            if (BACK/f).exists(): clean(BACK/f, '.config/' + f)
+    for rel in [*joining(sets[n]), *(f'{g}/{x}' for g in GTK for x in ('hfk', 'hfk-window.css') if fresh and not by_hand and (H/g/x).exists())]:   # the last ones have our names but were there before us
+        if covered(rel): continue
+        src, dst = H/rel, BACK/'more'/rel; e['files'][rel] = src.exists()
+        if not src.exists(): continue
+        dst.parent.mkdir(parents=True, exist_ok=True); shutil.copytree(src, dst, dirs_exist_ok=True) if src.is_dir() else shutil.copy2(src, dst)
+        if by_hand and rel == BAR: e['files'][rel] = buttons(src) not in [buttons(OWN/'themes'/m/'windows/files'/BAR) for m in sets]
+        elif rel.endswith('gtk.css') and IMPORT in text(src): write(dst, drop_import(src.read_text()))
+        elif rel == LOCK and '/hfk-plasma/' in dst.read_text(): c = Conf(dst); c.put(*LOCKKEYS[1], None); write(dst, c.text())
+        elif by_hand and rel in sets[n]: clean(dst, rel)
+    if by_hand: print(say('Note: the window set was put on by hand before the backup; its values were left out of the backup.'))
+    if not e['gsettings']: e['gsettings'] = {f'{s} {k}': v for s, k in GSET if (v := run('gsettings', 'get', s, k).stdout.strip())}
+    e['keys'] = our_keys(e['keys'])   # noted before the first write, so that `restore` knows them even after a crash
+    if json.dumps(e) != before: write(BACK/'more.json', json.dumps(e, indent=1))
+
+def original(rel, only=lambda g, k: True):
+    """{(group, key): the user's line or None} for the keys that are ours"""
+    c = Conf(copy_of(rel)); keys = {tuple(x) for x in extra()['keys'].get(rel, [])} | set(ALWAYS.get(rel, []))
+    out = {(g, k): c.line(g, k) for g, k in keys if only(g, k)}; style = ('Theme', 'name')
+    if rel == '.config/plasmarc' and '=hfk-' in (out.get(style) or ''): out[style] = js(OWN/'style.json').get('name')   # chosen in System Settings before the backup
+    return out
+def put_keys(rel, lines):
+    def f(c):
+        for (g, k), l in lines.items(): c.put(g, k, l)
+    return edit(rel, f)
+def put_groups(c, source, prefixes, skip=()):
+    mine = lambda g: g not in skip and any(g == p or g.startswith(p) for p in prefixes)
+    for g in [g for g in c.g if mine(g) and g not in source.g]: del c.g[g]
+    for g in [g for g in source.g if mine(g)]: c.group(g)[:] = source.g[g]
+def drop_import(t): return re.sub(r'\n?' + re.escape(IMPORT), '', t)
+
+# ---- installing
+MADE = OWN/'installed.json'
+def rel_of(p): return str(p.relative_to(H))
+def contents(p):
+    """{file: hash} of a place; a place that is a file itself (or a link) has the one name ''. Left out: what programs write there by themselves"""
+    one = lambda f: 'link ' + os.readlink(f) if f.is_symlink() else hashlib.sha256(f.read_bytes()).hexdigest()
+    if p.is_symlink() or not p.is_dir(): return {'': one(p)} if p.is_symlink() or p.exists() else {}
+    return {str(f.relative_to(p)): one(f) for f in sorted(p.rglob('*')) if (f.is_symlink() or not f.is_dir()) and f.name != 'icon-theme.cache'}
+def places(n, w):
+    """everything `install` puts outside our own folder for a theme; w = its window set"""
+    more = [f.relative_to(w/'files/.local/share') for f in (w/'files/.local/share').rglob('*') if f.is_file()]
+    return [SH/'plasma/plasmoids'/f'org.hfk.dock.{n}', SH/'plasma/desktoptheme'/f'hfk-{n}', SH/'plasma/look-and-feel'/(OURS + n), SH/'icons'/f'hfk-{n}', SH/'aurorae/themes'/f'hfk-{n}',
+            CFG/'herdr-app/themes'/f'hfk-{n}.json', *(SH/r for r in more if SH/r != H/BAR and 'aurorae' not in r.parts)]
+def made():
+    """{place: contents() of what we put there, None = not known}. When the list is lost or damaged, the places are worked out from the themes"""
+    try: d = js(MADE)
+    except Fail: d = {}
+    return d or {rel_of(p): None for p in [*(p for n in names() for p in [*places(n, OWN/'themes'/n/'windows'), OWN/'themes'/n]), *PICKED] if p.exists()}
+def rescue(p, known, new=None):
+    """before p is replaced by `new` or deleted: copies what is neither as we put it there nor the same in the new version"""
+    new = contents(new) if new else {}; known = known if isinstance(known, dict) else {}
+    if not (x := [f for f, h in contents(p).items() if h not in (known.get(f), new.get(f))]): return
+    k = rescue.to = rescue.to or stamped('backup-foreign')
+    for f in x: t = k/rel_of(p)/f; t.parent.mkdir(parents=True, exist_ok=True); shutil.copy2(p/f, t, follow_symlinks=False)
+    print(say('Something there was not ours or had been changed, its copy: {}', k/rel_of(p)))
+rescue.to = None
+def put_all(work, dsts):
+    """work() stages, then everything changes at once. The places are noted before the first write, so that `uninstall` finds them whatever happens"""
+    d = made()
+    for p in dsts: d.setdefault(rel_of(p), None)
+    write(MADE, json.dumps(d))
+    try:
+        work(); staged = [p for p in dsts if beside(p)[0].exists()]
+        for p in staged: rescue(p, d[rel_of(p)], beside(p)[0])
+    except BaseException:
+        for p in dsts: clear(beside(p)[0])
+        raise
+    d.update({rel_of(p): contents(beside(p)[0]) for p in staged})
+    for p in staged: commit(p)
+    write(MADE, json.dumps(d))
+
+def install(d):
+    d = Path(d).resolve(); n = d.name; meta = json.loads((d/'plasmoid/metadata.json').read_text())['KPlugin']; pid = meta['Id']; root = d.parent.parent
+    if pid != 'org.hfk.dock.' + n: raise Fail(say('unexpected id {}', pid))
+    w = root/'windows/out'/n
+    if not (w/'keys.tsv').exists(): raise Fail(say('there is no window set; first run: python3 windows/make.py {} {}', f'designs/{n}', f'windows/out/{n}'))
+    int((d/'panel-height').read_text()); lost = [f for f in ('wallpaper.png', 'preview.png', 'preview-large.jpg') if not (d/f).exists() or not (d/f).stat().st_size]
+    if lost: raise Fail(say('missing from the design: {}', ', '.join(lost)))
+    o = OWN/'themes'/n; p = SH/'plasma/plasmoids'/pid; shell_pid = run('pgrep', '-u', str(os.getuid()), '-x', 'plasmashell').stdout.split(); dsts = places(n, w)
+    icons = next((i for i in (root/'icons/out'/n, root/'icons/out'/n/('hfk-' + n)) if (i/'index.theme').exists()), None)
+    if icons and not Conf(icons/'index.theme').line('Icon Theme', 'Inherits'): print(say('Warning: the icon set of {} is unfinished and was left out. Install again when it is done.', n)); icons = None
+    def work():
+        stage(d/'plasmoid', p)
+        t = stage(d/'desktoptheme', SH/'plasma/desktoptheme'/('hfk-' + n))
+        (t/'metadata.json').write_text(json.dumps({'KPlugin': {'Id': 'hfk-' + n, 'Name': 'HFK ' + n, 'Version': '0.1'}, 'X-Plasma-API': '5.0'}))
+        m = t/'metadata.desktop'
+        if m.exists(): m.write_text(re.sub(r'(?m)^X-KDE-PluginInfo-Name=.*$', 'X-KDE-PluginInfo-Name=hfk-' + n, m.read_text()))
+        # the window set is the only source of the colour scheme, the frame and the terminal files
+        for q in dsts:
+            if (src := w/'files'/rel_of(q)).exists(): stage(src, q)
+        if icons:
+            r = run(sys.executable, root/'icons/links.py', stage(icons, SH/'icons'/('hfk-' + n)))
+            if r.returncode: print(say('Warning: the links of the icon set could not be made: {}', (r.stderr or r.stdout).strip()[:200]))
+        if (CFG/'herdr-app/themes').is_dir(): stage(herdr_file(w/'files/.local/share/color-schemes'/f'Hfk-{n}.colors'), CFG/'herdr-app/themes'/f'hfk-{n}.json')
+        global_theme(n, d, meta['Name'])
+        x = beside(o)[0]; clear(x); shutil.copytree(w, x/'windows')
+        for a, b in (('stock-bar', 'stock-bar'), ('wallpaper.png', 'wallpaper.png'), ('panel-height', 'panel-height'), ('preview.png', 'preview.png')):
+            if (d/a).exists(): shutil.copy2(d/a, x/b)
+        if p.exists() and shell_pid and not same(d/'plasmoid', p): (x/'old-version-runs').write_text(shell_pid[0])
+        elif (o/'old-version-runs').exists(): shutil.copy2(o/'old-version-runs', x)
+    put_all(work, [*dsts, o])   # o last: names() counts a theme only when it is there
+    done.append(n); print(say('installed: {}', n), *([] if icons or (SH/'icons'/('hfk-' + n)).exists() else [say('(no icon set)')]), *([say('(in use; for the new version: hfk-plasma use {})', n)] if n == now() else []))
+
+def rgb(c, sec, key): return tuple(int(x) for x in c.get(sec, key).split(',')[:3])
+def hx(t): return '#%02x%02x%02x' % tuple(t)
+def mix(a, b, k): return tuple(round(x + (y - x) * k) for x, y in zip(a, b))
+ANSI = [(217, 112, 92), (163, 189, 134), (217, 189, 116), (143, 176, 204), (195, 154, 192), (121, 184, 173)]   # calm red green yellow blue magenta cyan
+def herdr_file(scheme):
+    c = configparser.RawConfigParser(strict=False); c.optionxform = str; c.read(scheme)
+    bg, win, fg = rgb(c, 'Colors:View', 'BackgroundNormal'), rgb(c, 'Colors:Window', 'BackgroundNormal'), rgb(c, 'Colors:View', 'ForegroundNormal')
+    acc, btn = rgb(c, 'Colors:Selection', 'BackgroundNormal'), rgb(c, 'Colors:Button', 'BackgroundNormal'); ink = (20, 20, 20) if sum(acc) > 330 else (255, 255, 255)
+    norm = [mix(bg, fg, .22)] + ANSI + [mix(bg, fg, .82)]; high = [mix(bg, fg, .48)] + [mix(a, (255, 255, 255), .25) for a in ANSI] + [fg]
+    return json.dumps({'background': hx(bg), 'foreground': hx(fg), 'selection': hx(mix(bg, acc, .35)), 'cursor': hx(acc), 'ansi': [hx(x) for x in norm + high],
+        'colors': {'canvas': hx(mix(bg, (0, 0, 0), .25)), 'chrome': hx(win), 'surface': hx(win), 'popover': hx(mix(win, btn, .4)), 'raised': hx(btn), 'hover': hx(mix(win, btn, .7)), 'border': hx(mix(win, fg, .1)), 'accent': hx(acc), 'accent_foreground': hx(ink)}}, indent=2)
+def herdr(theme):
+    """Herdr cannot be asked which theme it has, so it is left alone unless the file `herdr` names the one to go back to"""
+    b = SH/'herdr-app/herdr-app'
+    if not b.exists() or not (OWN/'herdr').exists(): return
+    r = run(str(b), 'do', 'app.theme', json.dumps({'name': theme}))
+    if r.returncode: raise Fail((r.stderr or r.stdout).strip()[:200])
+def title(n):
+    try: return json.loads((SH/'plasma/plasmoids'/f'org.hfk.dock.{n}'/'metadata.json').read_text())['KPlugin']['Name']
+    except (OSError, ValueError, KeyError): return n.capitalize()
+
+# ---- the picker and System Settings
+OURS = 'org.hfk.'; PICKER = OURS + 'appearance'; ME = H/'.local/bin/hfk-plasma'; done = []
+ENTRY = SH/'applications'/(PICKER + '.desktop'); UNITS = CFG/'systemd/user'; WATCH = 'hfk-plasma-watch'
+PICKED = [SH/'plasma/plasmoids'/PICKER, ENTRY, UNITS/(WATCH + '.path'), UNITS/(WATCH + '.service')]   # what install_picker() puts there
+def global_theme(n, d, name):
+    """an entry in System Settings > Global Theme. `defaults` names nothing on purpose: what stands there KDE sets by deleting the user's own values, before we can keep them.
+    KDE only writes down which theme was chosen; follow() does the work"""
+    p = beside(SH/'plasma/look-and-feel'/(OURS + n))[0]; clear(p); v = p/'contents/previews'
+    write(p/'metadata.json', json.dumps({'KPackageStructure': 'Plasma/LookAndFeel', 'KPlugin': {'Id': OURS + n, 'Name': name, 'Description': 'Dock, panels, windows, icons and colours', 'Category': '', 'Version': '0.1'}, 'X-Plasma-APIVersion': '2'}, ensure_ascii=False))
+    write(p/'contents/defaults', '# empty on purpose: hfk-plasma puts the theme on\n')
+    write(v/'preview.png', (d/'preview.png').read_bytes()); write(v/'fullscreenpreview.jpg', (d/'preview-large.jpg').read_bytes())
+def systemctl(*a): return run('systemctl', '--user', *a) if not START else subprocess.CompletedProcess(a, 0, '', '')
+def is_ours(p): return 'hfk-plasma: HFK Plasma' in text(p)[:400]   # the first words of this file; install.sh and uninstall.sh look for them too
+def put_me():
+    """the command itself; one that is a link to a checkout stays that"""
+    me = Path(__file__).resolve()
+    if ME.is_symlink() or ME == me: return
+    write(ME, me.read_bytes()); ME.chmod(0o755)
+def install_picker(root):
+    entry = ('[Desktop Entry]\nType=Application\n' + ''.join(f'{k}={v}\n' + ''.join(f'{k}[{l}]={t[v]}\n' for l, t in TEXTS.items()) for k, v in (('Name', 'Appearance'), ('Comment', 'Change the theme of the desktop'), ('Keywords', 'theme;desktop;dock;'))) +
+          f'Exec="{ME}" picker\nIcon=preferences-desktop-theme-global\nCategories=Qt;KDE;Settings;\nStartupWMClass=org.kde.plasmawindowed\nTerminal=false\n')
+    path = f'[Unit]\nDescription=Notices when another global theme is chosen in System Settings\nPartOf=graphical-session.target\n\n[Path]\nPathChanged=%h/{KG}\nPathChanged=%h/.config/plasmarc\n\n[Install]\nWantedBy=plasma-workspace.target\n'
+    service = f'[Unit]\nDescription=Puts on the global theme chosen in System Settings\n\n[Service]\nType=oneshot\nExecStart="{ME}" --watch\nTimeoutStartSec=180\n'
+    put_all(lambda: [stage(x, p) for x, p in zip((root/'appearance/plasmoid', entry, path, service), PICKED)], PICKED)
+    if not (OWN/'global-theme').exists(): write(OWN/'global-theme', chosen())
+    keep_splash(); keep_style()
+    systemctl('daemon-reload')
+    systemctl('enable', WATCH + '.path')
+    if (r := systemctl('restart', WATCH + '.path')).returncode: print(say('Warning: a choice in System Settings cannot be noticed: {}', r.stderr.strip()[:200]))
+    run('kbuildsycoca6')
+
+def chosen(): return read('kdeglobals', *LNF) or 'org.kde.breeze.desktop'
+def seen(): return text(OWN/'global-theme').strip()
+def keep_style():
+    """the user's own Plasma Style, None = not set: when one of ours is chosen in System Settings, KDE writes over it before we can make a backup"""
+    l = Conf(CFG/'plasmarc').line('Theme', 'name')
+    if '=hfk-' not in (l or ''): write(OWN/'style.json', json.dumps({'name': l}))
+SPLASH = ('.config/ksplashrc', '.config/kdedefaults/ksplashrc')
+def keep_splash():
+    """System Settings also sets the splash screen with a global theme and deletes the user's own choice. Ours have none, so follow() puts the last known one back"""
+    c = {rel: {k: Conf(H/rel).line('KSplash', k) for k in ('Theme', 'Engine')} for rel in SPLASH}
+    if not any(OURS in (l or '') for f in c.values() for l in f.values()): write(OWN/'splash.json', json.dumps(c))
+def old_splash():
+    for rel, ks in js(OWN/'splash.json').items(): put_keys(rel, {('KSplash', k): l for k, l in ks.items()})
+def settled():
+    """System Settings writes several files, one after another: wait until none has changed for a second"""
+    look = lambda: [f.stat().st_mtime_ns if f.exists() else 0 for f in (CFG/x for x in ('kdeglobals', 'kwinrc', 'plasmarc', 'kcminputrc', 'kdedefaults/kdeglobals', 'kdedefaults/package'))]
+    old = look(); quiet = 0
+    for i in range(50):
+        time.sleep(.2); new = look(); quiet = quiet + 1 if new == old else 0; old = new
+        if quiet >= 5: return
+def style():
+    """our theme that is chosen in System Settings > Plasma Style, or ''. That page alone changes only the panels' ground"""
+    n = read('plasmarc', 'Theme', 'name')
+    n = n[4:] if n.startswith('hfk-') else ''; return n if n in names() else ''
+def follow():
+    """called with the lock held, so a change that is under way is over"""
+    if not (OWN/'global-theme').exists(): return
+    for i in range(5):   # the path unit does not see a change made while this runs
+        p, last = chosen(), seen()
+        if p == last:
+            keep_splash(); keep_style(); n = style()
+            if not n or n == now(): return
+            settled(); n = style()
+            if chosen() != last or not n or n == now(): continue
+            try: begin(n, switch, n)
+            except (SystemExit, Fail) as e:
+                print(e, file=sys.stderr); failed.clear()
+                if n != now(): put_keys('.config/plasmarc', {('Theme', 'name'): 'name=hfk-' + now() if now() else original('.config/plasmarc').get(('Theme', 'name'))})
+                window(True); return
+            continue
+        settled(); p = chosen()
+        if p == last or not Conf(H/KG).g: return   # an empty settings file is not a choice
+        n = p.removeprefix(OURS) if p.startswith(OURS) else ''
+        try:
+            if n in names():
+                old_splash()
+                if n != now(): begin(n, switch, n)
+            elif now():
+                keep = not any(dock(x) for x in shell(f'done({LIST});'))   # "desktop layout" was ticked too: KDE has made its own panels, they stay
+                begin('restore', back, keep)
+                if (r := run('plasma-apply-lookandfeel', '-a', p, timeout=60)).returncode: raise Fail(r.stderr.strip()[:200])
+            write(OWN/'global-theme', p)
+        except (SystemExit, Fail) as e:
+            print(e, file=sys.stderr); failed.clear()
+            if n and n != now(): put_keys(KG, {LNF: f'{LNF[1]}={last}' if last else None}); p = last   # System Settings must not show a theme that is not on
+            write(OWN/'global-theme', p); window(True)
+
+def status():
+    try: return js(OWN/'status.json')
+    except (OSError, Fail): return {}
+def alive():
+    """is the change of status.json still under way? A fresh one has no process yet"""
+    s = status()
+    if s.get('state') != 'running': return False
+    try: return 'hfk-plasma' in Path(f'/proc/{s["pid"]}/cmdline').read_text()
+    except (OSError, KeyError): return 'pid' not in s and time.time() - s.get('time', 0) < 15
+def begin(target, f, *a):
+    """a change with its state written down"""
+    tell(state='running', target=target, step='', failed=[], time=time.time(), pid=os.getpid()); ok = False
+    try: f(*a); ok = True
+    finally:
+        on = now() == ('' if target == 'restore' else target)
+        tell(state='done' if ok else 'partly' if on else 'failed', failed=list(failed))
+def report():
+    s = status()
+    if s.get('state') == 'running' and not alive(): s = {**s, 'state': 'failed', 'failed': [s['step']] if s.get('step') else []}   # ended without a word
+    print(json.dumps({'current': now(), 'canReturn': (BACK/'index.json').exists(), 'run': s, 'themes': [{'id': n, 'name': title(n), 'picture': str(OWN/'themes'/n/'preview.png') if (OWN/'themes'/n/'preview.png').exists() else ''} for n in names()]}))
+def outside(unit, *c):
+    """starts a program that goes on when Plasma, which may have started us, ends"""
+    if not START and not run('systemd-run', '--user', '--collect', '--quiet', *(['--unit=' + unit] if unit else []), *c).returncode: return
+    if unit and not START and run('systemctl', '--user', 'is-active', unit).stdout.strip() in ('active', 'activating'): sys.exit(say('A change is under way.'))
+    subprocess.Popen(c, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+def no_theme(n): print(say('There is no such theme: {}\nThere are: {}', n, ', '.join(names())), file=sys.stderr); sys.exit(2)
+def start_change(target, tell_window):
+    if alive(): sys.exit(say('A change is under way.'))
+    if target != 'restore' and target not in names(): no_theme(target)
+    tell(state='running', target=target, step='', failed=[], time=time.time())
+    outside('hfk-plasma-switch', str(ME), '--wait', *(['--notify'] if tell_window else []), *([target] if target == 'restore' else ['use', target]))
+WINDOW = 'for (const w of workspace.windowList()) if (String(w.resourceClass).endsWith("plasmawindowed")) { workspace.activeWindow = w; }'
+def window(new=False):
+    """the picker in a window of its own process: works without our dock, and stays while Plasma restarts"""
+    if run('pgrep', '-u', str(os.getuid()), '-f', 'plasmawindowed ' + PICKER).stdout: script('picker', WINDOW); return   # a second start would open a second window
+    if new: outside('', 'plasmawindowed', PICKER)
+    else: os.execvp('plasmawindowed', ['plasmawindowed', PICKER])
+
+# ---- the shell
+def shell(script):
+    """runs a layout script and returns what it handed to done()"""
+    r = run('gdbus', 'call', '--session', '-d', 'org.kde.plasmashell', '-o', '/PlasmaShell', '-m', 'org.kde.PlasmaShell.evaluateScript', 'function done(x){ print("@@" + JSON.stringify(x)); }\n' + script)
+    if r.returncode: raise Fail(say('Plasma did not answer: {}', r.stderr.strip()[:200]))
+    out = ast.literal_eval(r.stdout.strip())[0]
+    if '@@' not in out: raise Fail(say('Plasma did not accept the command: {}', out.strip()[:200]))
+    return json.loads(out.rsplit('@@', 1)[1])
+LIST = 'panels().map(function(p){ return {id: p.id, screen: p.screen, at: p.location, h: p.height, hide: p.hiding, w: p.widgets().map(function(w){ return w.type; })}; })'
+TRAY = 'org.kde.plasma.systemtray'
+dock = lambda p: any(w.startswith('org.hfk.dock.') for w in p['w'])
+
+def stock_script(only=None):
+    """the user's stock bar from the backup, for a theme that needs it after one that removed it. `restore` does not use this: it restores the layout file itself"""
+    c = Conf(copy_of('.config/' + LAYOUT)); only = only if f'Containments][{only}' in c.g else None; views = Conf(copy_of('.config/plasmashellrc')); out = []
+    un = lambda v: re.sub(r'\\([snrt\\])', lambda m: {'s': ' ', 'n': '\n', 'r': '\r', 't': '\t', '\\': '\\'}[m[1]], v)
+    kv = lambda g: [l.split('=', 1) for l in c.g.get(g, []) if '=' in l]
+    for g in c.g:
+        m = re.fullmatch(r'Containments\]\[(\d+)', g)
+        if not m or only not in (None, int(m[1])) or dict(kv(g)).get('plugin') != 'org.kde.panel': continue
+        have = {a[1]: dict(kv(x)).get('plugin') for x in c.g if (a := re.fullmatch(re.escape(g) + r'\]\[Applets\]\[(\d+)', x))}
+        if TRAY not in have.values(): continue
+        order = [i for i in dict(kv(g + '][General')).get('AppletOrder', '').split(';') if i in have] or sorted(have, key=int)
+        size = (views.line(f'PlasmaViews][Panel {m[1]}][Defaults', 'thickness') or '=44').split('=')[1]
+        out.append(f'var p=new Panel; p.location="top"; p.height={int(size)}; p.floating=false; p.hiding="autohide"; var w;')
+        for i in order:
+            out.append(f'w=p.addWidget({json.dumps(have[i])});'); a = f'{g}][Applets][{i}'
+            for x in c.g:
+                sub = x.removeprefix(a + '][Configuration][') if x.startswith(a + '][Configuration][') else 'General' if have[i] == TRAY and x == a + '][General' else None
+                if sub and sub != 'Shortcuts': out += [f'w.currentConfigGroup={json.dumps(sub.split("]["))};'] + [f'w.writeConfig({json.dumps(k)},{json.dumps(un(v))});' for k, v in kv(x)]
+    return '\n'.join(out)
+
+def running(): return bool(run('pgrep', '-u', str(os.getuid()), '-x', 'plasmashell').stdout.strip())
+STOP, START = os.environ.get('HFK_PLASMA_STOP'), os.environ.get('HFK_PLASMA_START')   # only the test sets these: it has no systemd
+def by_unit(): return run('systemctl', '--user', 'is-active', 'plasma-workspace.target').stdout.strip() == 'active'   # some distributions start Plasma without systemd
+def stop_plasma():
+    """Plasma writes its layout when it ends, so whoever changes those files waits here until it is gone"""
+    if STOP: subprocess.run(STOP, shell=True)
+    elif by_unit(): run('systemctl', '--user', 'stop', UNIT, timeout=50)   # the unit itself waits up to 40 s
+    else: run('kquitapp6', 'plasmashell')
+    for i in range(30):
+        if not running(): return
+        time.sleep(.2)
+    raise Fail(say('Plasma did not end'))
+def start_plasma():
+    if not running():
+        if START: subprocess.run(START, shell=True)
+        elif not by_unit(): subprocess.Popen(['plasmashell'], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else: run('systemctl', '--user', 'reset-failed', UNIT); run('systemctl', '--user', 'start', UNIT, timeout=50)   # the unit allows 3 starts a minute; reset-failed clears that count
+    for i in range(75):
+        if not run('gdbus', 'call', '--session', '-d', 'org.kde.plasmashell', '-o', '/PlasmaShell', '-m', 'org.freedesktop.DBus.Peer.Ping').returncode: return
+        time.sleep(.2)
+    raise Fail(say('Plasma did not start. By hand: systemctl --user restart {}', UNIT))
+def restart_plasma(n):
+    """after the stock bar was removed or built again: its clipboard applet shares KDE's history with the one in our dock, and Plasma can crash on a later copy
+    (measured). Seen for both ways; not for a change that leaves the stock bar alone, nor for `restore`, which restarts Plasma anyway"""
+    gone = set(extra().get('restart') or []); want = {p['id'] for p in shell(f'done({LIST});')} - gone
+    for i in range(50):   # what is on the disk is what comes back: wait until Plasma has saved the new layout
+        t = text(CFG/LAYOUT); have = {int(x) for x in re.findall(r'(?m)^\[Containments\]\[(\d+)\]', t)}
+        if set(re.findall(r'plugin=org\.hfk\.dock\.(\S+)', t)) == {n} and want <= have and not gone & have: break
+        time.sleep(.2)
+    try: stop_plasma()
+    finally: start_plasma()
+    p = []
+    for i in range(50):
+        try: p = shell(f'done({LIST});')
+        except Fail: pass
+        if any(f'org.hfk.dock.{n}' in x['w'] for x in p) and {x['id'] for x in p} == want: break
+        time.sleep(.2)
+    else: raise Fail(say('Plasma has restarted but the panels are not as expected: {}', ', '.join(x['at'] for x in p) or say('no panel')))
+    note(restart=None)
+def wants_no_bar(n): f = OWN/'themes'/n/'stock-bar'; return f.exists() and f.read_text().strip() == 'remove'
+def old_dock_runs(n):
+    """Plasma keeps a dock's code until it restarts: `install` noted which Plasma was running when it replaced the files"""
+    f = OWN/'themes'/n/'old-version-runs'
+    if f.exists() and f.read_text() not in run('pgrep', '-u', str(os.getuid()), '-x', 'plasmashell').stdout.split(): f.unlink()
+    return f.exists()
+def put_dock(n):
+    """returns (panels changed, Plasma has to be restarted). The new dock stands before anything is taken away.
+    The dock stands for one panel: the one with the system tray on the first screen (at the bottom, if there are several there; if there is none on the first screen, on the next one that has it).
+    That one goes (stock-bar = remove) or hides at the top. Another panel at the bottom of the same screen would lie under the dock: it hides at the top too. All others stay as they are"""
+    h = int((OWN/'themes'/n/'panel-height').read_text()); own = wants_no_bar(n); e = extra(); bar = e.get('bar') or {}
+    before = shell(f'done({LIST});'); good = lambda p: f'org.hfk.dock.{n}' in p['w'] and p['at'] == 'bottom' and p['h'] == h
+    bars = [p for p in before if not dock(p)]; trays = sorted((p for p in bars if TRAY in p['w'] and p['screen'] >= 0), key=lambda p: (p['screen'], p['at'] != 'bottom', p['id']))
+    screen = next((p['screen'] for p in sorted(before, key=lambda p: not good(p)) if dock(p) and p['screen'] >= 0), trays[0]['screen'] if trays else 0)
+    mine = next((p['id'] for p in before if good(p) and p['screen'] == screen), None); new = mine is None; old = [p['id'] for p in before if dock(p) and p['id'] != mine]
+    tray = next((p['id'] for p in trays if p['screen'] == screen), None); gone = [tray] if own and tray is not None and (not bar.get('gone') or bar['id'] == tray) else []   # gone already: another one the user has made since
+    up = [p['id'] for p in bars if p['screen'] == screen and p['at'] == 'bottom' and p['id'] not in gone]
+    again = stock_script(bar.get('id')) if not own and (bar.get('gone') or not bar and not trays) else ''
+    if not (new or old or gone or up or again): return False, bool(e.get('restart'))
+    if now() and (gone or any(len(p['w']) > 1 for p in before if p['id'] in old)): save_present()   # made while a theme was on: not in the backup
+    note(touched=True, restart=[*old, *gone] or [0] if gone or again else e.get('restart'), bar={'id': bar.get('id', tray), 'gone': True} if gone else {**bar, 'gone': False} if again and bar else e.get('bar'))
+    # one script for everything: with two docks at the bottom for a second, KWin forgot the space of the new one (measured, 2026-12-30).
+    # The new one is made and checked first; nothing is taken away before
+    made = 'var n=new Panel;%s n.location="bottom"; n.height=%d; n.alignment="center"; n.lengthMode="fill"; n.floating=false; n.hiding="none"; n.addWidget("org.hfk.dock.%s");' % (f' n.screen={screen};' if screen else '', h, n) if new else f'var n=panelById({mine});'
+    try: ok = shell(made + '''
+if(!n || !n.widgets().some(function(w){ return w.type=="org.hfk.dock.%s"; })) { if(n) n.remove(); done(false); } else {
+%s
+%s.forEach(function(i){ var p=panelById(i); p.location="top"; p.hiding="autohide"; }); %s.forEach(function(i){ panelById(i).remove(); }); done(true); }''' % (n, again, up, old + gone))
+    except Fail: ok = None   # no answer: look what has become of it
+    for i in range(0 if ok else 10):
+        try: after = shell(f'done({LIST});')
+        except Fail: after = None
+        if after == before: note(**{k: e.get(k) for k in ('restart', 'bar')}, touched=e.get('touched', True)); raise Fail(say('the new dock did not open'))
+        if after and any(good(p) for p in after) and not {p['id'] for p in after} & {*old, *gone}: break
+        time.sleep(.2)
+    else:
+        if not ok: raise Half(say('it is not known what has become of the panels'))
+    return True, bool(gone or again or e.get('restart'))
+def wallpaper(n):
+    shell('''var u="file://%s"; desktops().forEach(function(d){ d.currentConfigGroup=["Wallpaper","org.kde.image","General"];
+  if(d.wallpaperPlugin!="org.kde.image" || d.readConfig("Image")!=u){ d.wallpaperPlugin="org.kde.image"; d.currentConfigGroup=["Wallpaper","org.kde.image","General"]; d.writeConfig("Image",u); d.reloadConfig(); } }); done(1);''' % (OWN/'themes'/n/'wallpaper.png'))
+
+FIT = """for (const w of workspace.windowList()) { if (!w.normalWindow || w.fullScreen || w.maximizeMode != 3) continue;
+  const a = workspace.clientArea(KWin.MaximizeArea, w), g = w.frameGeometry;
+  if (Math.abs(g.height - a.height) > 1 || Math.abs(g.y - a.y) > 1) { const m = w.minimized; w.setMaximize(false, false); w.setMaximize(true, true); w.minimized = m; } }"""
+def kwin(path, m, *a): return run('gdbus', 'call', '--session', '-d', 'org.kde.KWin', '-o', path, '-m', m, *a)
+def fit():
+    """a maximised window that did not follow the change of the bar is maximised again (seen with Herdr, 2026-12-30)"""
+    time.sleep(2); script('fit', FIT)
+def script(name, text):
+    f = OWN/(name + '.js'); f.write_text(text); n = f'hfk-{name}-{os.getpid()}'
+    i = re.search(r'\d+', kwin('/Scripting', 'org.kde.kwin.Scripting.loadScript', str(f), n).stdout)
+    if i: kwin('/Scripting/Script' + i[0], 'org.kde.kwin.Script.run'); time.sleep(.5); kwin('/Scripting', 'org.kde.kwin.Scripting.unloadScript', n)
+
+# ---- telling open programs
+def tell_colours():
+    signal('/KGlobalSettings', 'org.kde.KGlobalSettings.notifyChange', '0', '0'); signal('/KDEPlatformTheme', 'org.kde.KDEPlatformTheme.refreshFonts')
+def tell_icons():
+    for g in range(6): signal('/KIconLoader', 'org.kde.KIconLoader.iconChanged', str(g))
+    signal('/KGlobalSettings', 'org.kde.KGlobalSettings.notifyChange', '4', '0')
+def tell_frame():
+    if (r := kwin('/KWin', 'org.kde.KWin.reconfigure')).returncode: raise Fail(say('KWin did not answer: {}', r.stderr.strip()[:200]))
+
+# ---- putting a theme on
+def want(n, rel, only=lambda g, k: True):
+    """the theme's keys; a key only another theme sets goes back to the user's value"""
+    return {**original(rel, only), **{x: l for x, l in keys_of(n).get(rel, {}).items() if only(*x)}}
+def colours(n):
+    s = Conf(SH/'color-schemes'/f'Hfk-{n}.colors'); lines = {**want(n, KG, lambda g, k: g != 'Icons'), ('General', 'ColorScheme'): f'ColorScheme=Hfk-{n}', LNF: f'{LNF[1]}={OURS}{n}'}
+    if 'Colors:Window' not in s.g: raise Fail(say('the color file is missing or damaged'))
+    def f(c):
+        put_groups(c, s, GROUPS[KG])
+        for (g, k), l in lines.items(): c.put(g, k, l)
+    write(OWN/'global-theme', OURS + n)   # first: --watch is waiting and must find nothing new
+    if edit(KG, f): tell_colours()
+def frame(n):
+    if put_keys('.config/kwinrc', want(n, '.config/kwinrc')): tell_frame()
+def terminal(n):
+    for rel in ('.config/konsolerc', '.local/state/konsolestaterc'): put_keys(rel, want(n, rel))
+def dolphin(n):
+    for rel in ('.config/breezerc', '.config/dolphinrc'): put_keys(rel, want(n, rel))
+    write(H/BAR, (OWN/'themes'/n/'windows/files'/BAR).read_bytes())
+def gtk(n):
+    for g in GTK:
+        src = OWN/'themes'/n/'windows/files'/g; css = H/g/'gtk.css'
+        for f in (src/'hfk').iterdir(): write(H/g/'hfk'/f.name, f.read_bytes())   # file by file: what else is in there stays
+        write(H/g/'hfk-window.css', (src/'hfk-window.css').read_bytes())
+        t = css.read_text() if css.exists() else "@import 'colors.css';"
+        if IMPORT not in t:   # one line after the last @import: whatever else stands in the file stays
+            l = t.split('\n'); i = max((i for i, x in enumerate(l) if x.startswith('@import')), default=-1); l.insert(i + 1, IMPORT); write(css, '\n'.join(l))
+def icons(n):
+    have = (SH/'icons'/f'hfk-{n}'/'index.theme').exists()   # without a set: the user's own icons, not those of the theme before
+    if put_keys(KG, {('Icons', 'Theme'): f'Theme=hfk-{n}'} if have else original(KG, lambda g, k: g == 'Icons')): tell_icons()
+def lock(n):
+    put_keys(LOCK, dict(zip(LOCKKEYS, ('WallpaperPlugin=org.kde.image', f"Image=file://{OWN/'themes'/n/'wallpaper.png'}"))))
+
+def switch(n):
+    if n not in names(): no_theme(n)
+    was = read('plasmarc', 'Theme', 'name'); line = Conf(CFG/'plasmarc').line('Theme', 'name'); fresh, moved, half = [], [], []
+    if not step('backup', lambda: fresh.append(backup(n))): sys.exit(say('Nothing was changed.'))
+    def bar():
+        if was != 'hfk-' + n and (r := run('plasma-apply-desktoptheme', 'hfk-' + n)).returncode: raise Fail(say('the Plasma style could not be changed: {}', (r.stderr or r.stdout).strip()[:200]))
+        try: moved.extend(put_dock(n))
+        except Half: half.append(n); raise
+    if not step('dock', bar):
+        if half:
+            write(OWN/'current', n)
+            sys.exit(say('The panels may be half changed. Your old desktop is in the backup: hfk-plasma restore    Try again: hfk-plasma use {}', n))
+        if was != 'hfk-' + n: run('plasma-apply-desktoptheme', was or 'default'); put_keys('.config/plasmarc', {('Theme', 'name'): line})
+        if fresh[0] and Conf(CFG/'plasmarc').line('Theme', 'name') == line: shutil.rmtree(BACK)   # nothing has changed, so this is not what `restore` should bring back later
+        sys.exit(say('The theme was not put on, the old panel is still in its place. Try again: hfk-plasma use {}', n))
+    write(OWN/'current', n)   # from here on this theme is on, even if a later step fails
+    step('wallpaper', wallpaper, n)
+    for name, f in (('colours', colours), ('frame', frame), ('terminal', terminal), ('dolphin', dolphin), ('gtk', gtk), ('icons', icons), ('lock', lock)): step(name, f, n)
+    step('herdr', herdr, 'hfk-' + n)
+    if moved[1]: step('restart', restart_plasma, n)   # once, and it also loads a new version of the dock
+    if moved[0]: step('windows', fit); step('terminal', terminal, n); step('dolphin', dolphin, n)   # open windows have saved their old state a moment after the change
+    if old_dock_runs(n):
+        print(say('The new version of the dock comes when Plasma restarts: systemctl --user restart {}', UNIT))
+    if run('pgrep', '-u', str(os.getuid()), '-x', 'konsole').stdout: print(say('Note: open Konsole windows may write the menu setting back when they close. If the menu shows, close them all and run again: hfk-plasma use {}', n))
+    print(say('In use: {}', n))
+    if failed: sys.exit(say('Not finished: {}. The desktop can be used. Try again: hfk-plasma use {}    Your old desktop: hfk-plasma restore', said(failed), n))
+
+# ---- going back
+def sweep():
+    """no theme is on: a program that stayed open through `restore` may have written one of our values again when it closed. Only values that are exactly ours are put back"""
+    global BACK
+    old = used('more.json')
+    if not old: sys.exit(say('There is no backup: no theme has been put on yet.'))
+    BACK = old[-1]; open_ = BACK/'open-konsoles'   # the Konsole windows that were open during `restore`. Without one a value like ours is the user's own choice
+    if not open_.exists(): print(say('No theme is on, there is nothing to repair.')); return
+    sets = [keys_of(m) for m in names() if (OWN/'themes'/m/'windows/keys.tsv').exists()]; n = 0
+    for rel in ('.config/konsolerc', '.local/state/konsolestaterc', '.config/dolphinrc'):
+        c = Conf(H/rel); own = {x: l for x, l in original(rel).items() if c.line(*x) != l and any(s.get(rel, {}).get(x) == c.line(*x) for s in sets)}
+        if own: put_keys(rel, own); n += len(own)
+    if not set(open_.read_text().split()) & set(run('pgrep', '-u', str(os.getuid()), '-x', 'konsole').stdout.split()): open_.unlink()   # all of them have closed: nothing more can come
+    print(say('No theme is on. Settings that had been written back and are repaired now: {}', n) if n else say('No theme is on, there is nothing to repair.'))
+def back(keep_panels=False):
+    if not have_backup(): sweep(); return
+    BACK.mkdir(parents=True, exist_ok=True); e = extra(); keep_panels = keep_panels or not e.get('touched', True); kept = save_present()
+    def layout():
+        stop_plasma()
+        for f in (LAYOUT, 'plasmashellrc'):   # Plasma has written them once more
+            if (CFG/f).exists(): (kept/'.config').mkdir(parents=True, exist_ok=True); shutil.copy2(CFG/f, kept/'.config'/f)
+        for f in (LAYOUT,) if not keep_panels else ():
+            src = copy_of('.config/' + f); write(CFG/f, src.read_bytes()) if src else (CFG/f).unlink(missing_ok=True)
+        if not keep_panels: edit('.config/plasmashellrc', lambda c: put_groups(c, Conf(copy_of('.config/plasmashellrc')), GROUPS['.config/plasmashellrc']))
+        put_keys('.config/plasmarc', original('.config/plasmarc'))
+    def colour():
+        s = Conf(copy_of(KG)); lines = original(KG)
+        def f(c):
+            put_groups(c, s, GROUPS[KG])
+            for (g, k), l in lines.items(): c.put(g, k, l)
+        old = lines[LNF]; write(OWN/'global-theme', old.split('=', 1)[1] if old else 'org.kde.breeze.desktop')
+        if edit(KG, f): tell_colours(); tell_icons()
+        write(OWN/'global-theme', chosen())   # without a value of the user's own the distribution's counts
+    def keys():
+        for rel in e['keys']:
+            if rel == LOCK and '/hfk-plasma/' not in (Conf(H/LOCK).line(*LOCKKEYS[1]) or ''): continue   # another picture was chosen meanwhile
+            if rel not in (KG, '.config/plasmarc', '.config/kwinrc'): put_keys(rel, original(rel))
+    def frames():
+        if '.config/kwinrc' in e['keys'] and put_keys('.config/kwinrc', original('.config/kwinrc')): tell_frame()
+    def files():
+        if BAR in e['files']:
+            src = copy_of(BAR)
+            if src: write(H/BAR, src.read_bytes())
+            else:
+                (H/BAR).unlink(missing_ok=True)
+                for d in ((H/BAR).parent, (H/BAR).parent.parent):
+                    if d.is_dir() and not any(d.iterdir()): d.rmdir()
+        for g in GTK:
+            if g + '/gtk.css' not in e['files']: continue
+            css = H/g/'gtk.css'; src = copy_of(g + '/gtk.css')
+            if css.exists():
+                t = drop_import(css.read_text())
+                if src and t.strip() == src.read_text().strip(): t = src.read_text()
+                write(css, t) if src or t.strip() != "@import 'colors.css';" else css.unlink()
+            clear(H/g/'hfk-window.css')
+            for f in {f.name for n in names() for f in (OWN/'themes'/n/'windows/files'/g/'hfk').glob('*')}: (H/g/'hfk'/f).unlink(missing_ok=True)
+            if (H/g/'hfk').is_dir() and not any((H/g/'hfk').iterdir()): (H/g/'hfk').rmdir()
+            if (x := g + '/hfk-window.css') in e['files'] and (src := copy_of(x)): write(H/x, src.read_bytes())
+            if (x := g + '/hfk') in e['files'] and (src := copy_of(x)): shutil.copytree(src, H/x, dirs_exist_ok=True)
+    def derived():   # last: KDE's service has rewritten these by now
+        time.sleep(1.5)
+        for g in GTK:
+            rel = g + '/settings.ini'
+            if not e['files'].get(rel):   # made by KDE from our values, there was none before
+                if 'hfk-' in (Conf(H/rel).line(*GTKINI[0]) or ''): edit(rel, lambda c: [c.put(a, k, None) for a, k in GTKINI])
+            elif (H/rel).exists(): s = Conf(copy_of(rel)); edit(rel, lambda c: [c.put(a, k, s.line(a, k)) for a, k in GTKINI])
+        for rel, ks in LINES.items():
+            if rel not in e['files'] or not (H/rel).exists(): continue
+            src = copy_of(rel); old = src.read_text() if src else ''; t = (H/rel).read_text(); ours = re.search(r'(?m)^' + re.escape(ks[0]) + r'\b.*hfk-', t)
+            for k in ks:
+                m = re.search(r'(?m)^' + re.escape(k) + r'\b.*$', old)
+                if m: t = re.sub(r'(?m)^' + re.escape(k) + r'\b.*$', lambda _: m[0], t)
+                elif ours: t = re.sub(r'(?m)^' + re.escape(k) + r'\b.*\n?', '', t)
+            write(H/rel, t) if src or t.strip() else (H/rel).unlink()
+        for k, v in e['gsettings'].items():
+            if run('gsettings', 'get', *k.split()).stdout.strip() != v: run('gsettings', 'set', *k.split(), v)
+    try:
+        step('layout', layout)
+        for name, f in (('colours', colour), ('settings', keys), ('frame', frames), ('files', files)): step(name, f)
+    finally:   # whatever happened above: a desktop without a panel is the worst outcome
+        try: start_plasma()
+        except Exception as x: failed.append('plasma'); print(x, file=sys.stderr)
+    step('windows', fit); step('derived', derived); step('settings', keys); step('herdr', herdr, text(OWN/'herdr').strip())
+    print(say('The panel layout and settings from just before going back: {}', kept))
+    if [f for f in failed if f != 'herdr']: sys.exit(say('Not finished: {}. The backup is still there ({}). Try again: hfk-plasma restore', said(failed), BACK))
+    old = stamped('backup-restored'); BACK.rename(old); (OWN/'current').unlink(missing_ok=True); print(say('Your old desktop is back.'))
+    if p := run('pgrep', '-u', str(os.getuid()), '-x', 'konsole').stdout: write(old/'open-konsoles', p); print(say('Note: open Konsole windows may write the menu setting back when they close. If the menu does not come back, close them all and run once more: hfk-plasma restore'))
+
+# ---- removing everything
+def remove():
+    """the old desktop, then every file that `install` or a theme has put into the home folder. Backups move to one folder and stay"""
+    if (BACK/'index.json').exists() or active(): begin('restore', back)   # leaves with an error when a step fails: then nothing is deleted
+    if '=hfk-' in (Conf(CFG/'plasmarc').line('Theme', 'name') or ''): put_keys('.config/plasmarc', {('Theme', 'name'): js(OWN/'style.json').get('name')})   # chosen in System Settings but never put on
+    if OURS in (Conf(H/KG).line(*LNF) or ''): put_keys(KG, {LNF: f'{LNF[1]}={seen()}' if seen() and OURS not in seen() else None})
+    keep = SH/'hfk-plasma-backups'; gone = []; parents = set()
+    def away(p):
+        if not (p.exists() or p.is_symlink()): return
+        if not p.is_relative_to(H) or 'hfk' not in p.name.lower(): raise Fail(say('not deleted, the name is not one of ours: {}', p))
+        shutil.rmtree(p) if p.is_dir() and not p.is_symlink() else p.unlink()
+        gone.append(p); parents.update(q for q in p.parents if q.is_relative_to(H) and q not in (H, CFG, SH, SH.parent) and 'herdr-app' not in q.parts)
+    systemctl('disable', '--now', WATCH + '.path')
+    for k, known in made().items():
+        p = H/k; rescue(p, known)
+        for q in (p, *beside(p)) if not p.is_relative_to(OWN) else (): away(q)   # our own folder goes as a whole, last
+    away(UNITS/'plasma-workspace.target.wants'/(WATCH + '.path'))
+    p = CFG/'plasmawindowedrc'; c = Conf(p)   # plasmawindowed keeps the place of the picker's window here; not a file of the backup
+    ours = [g for g in c.g if c.line(g, 'plugin') == 'plugin=' + PICKER]
+    if ours:
+        c.g = {n: l for n, l in c.g.items() if not any(n == g or n.startswith(g + '][') for g in ours)}
+        write(p, c.text()) if any(c.g.values()) else p.unlink()
+    p = CFG/'plasmawindowed-appletsrc'; c = Conf(p)   # and an empty containment here; with anything else in it the file stays
+    if c.g and all(re.fullmatch(r'Containments\]\[\d+', n) and all(re.match(r'(activityId=$|formfactor=0$|lastScreen=-1$|location=0$|wallpaperplugin=org\.kde\.image$)', x) for x in l) for n, l in c.g.items()): p.unlink()
+    systemctl('daemon-reload')
+    for b in OWN.glob('backup*'): keep.mkdir(parents=True, exist_ok=True); shutil.move(b, free(keep/b.name))
+    for b in (OWN/'pinned.conf', OWN/'choices.conf', CFG/'hfk-desktop.ini'):   # chosen in our docks
+        if b.exists(): keep.mkdir(parents=True, exist_ok=True); shutil.copy2(b, keep/b.name)
+    away(CFG/'hfk-desktop.ini'); away(OWN)
+    if is_ours(ME): away(ME)
+    for p in sorted(parents, key=lambda p: -len(p.parts)):
+        if p.is_dir() and not any(p.iterdir()): p.rmdir()   # folders that are empty now
+    run('kbuildsycoca6'); print(say('Removed:')); [print('  ' + str(p)) for p in gone]
+    if keep.exists(): print(say('The backups stay: {}', keep))
+
+HELP = '''hfk-plasma: desktop themes for KDE Plasma 6. Writes only into your home folder.
+  hfk-plasma                    lists the themes
+  hfk-plasma use <theme>        puts a theme on
+  hfk-plasma restore            goes back to your desktop from before the first theme (also works from Ctrl+Alt+F3)
+  hfk-plasma picker             shows the themes with their pictures; one click puts one on
+  hfk-plasma install <folder>…  installs or updates themes from their design folders (designs/<theme>)
+  hfk-plasma uninstall          goes back to your old desktop and deletes everything that was installed
+  hfk-plasma --json             the themes and the state of a change, for programs
+With restore and uninstall:
+  --allow-missing               goes back although a file of the backup is lost (your own settings in that file do not come back) or all of it (an older backup is used)'''
+USAGE = '''Usage: hfk-plasma [use <theme> | restore | picker | install <folder>… | uninstall | --json]
+More: hfk-plasma --help'''
+
+# ---- the messages in other languages: {language: {the English text as it stands in say(): the translation}}. A new language needs only its own table here
+TEXTS = {'tr': {
+    HELP: '''hfk-plasma: KDE Plasma 6 için masaüstü temaları. Yalnız ev klasörüne yazar.
+  hfk-plasma                    temaları listeler
+  hfk-plasma use <tema>         temayı takar
+  hfk-plasma restore            ilk temadan önceki masaüstüne döner (Ctrl+Alt+F3'ten de çalışır)
+  hfk-plasma picker             temaları resimleriyle gösterir, tıklayınca takar
+  hfk-plasma install <klasör>…  temaları tasarım klasörlerinden kurar veya yeniler (designs/<tema>)
+  hfk-plasma uninstall          eski masaüstüne döner ve kurulan her şeyi siler
+  hfk-plasma --json             temalar ve geçişin durumu, programlar için
+restore ve uninstall ile:
+  --allow-missing               yedeğin bir dosyası kayıpsa (o dosyadaki kendi ayarların gelmez) ya da tümü kayıpsa (daha eski bir yedek kullanılır) yine de döner''',
+    USAGE: '''Kullanım: hfk-plasma [use <tema> | restore | picker | install <klasör>… | uninstall | --json]
+Ayrıntı: hfk-plasma --help''',
+    'Unknown: {}': 'Bilinmiyor: {}',
+    # the steps
+    'backup': 'yedek', 'dock': 'dock', 'colors and fonts': 'renkler ve yazı', 'window frame': 'pencere çerçevesi', 'terminal': 'terminal', 'Dolphin': 'Dolphin', 'GTK programs': 'GTK programları', 'icons': 'simgeler', 'lock screen': 'kilit ekranı',
+    'Herdr': 'Herdr', 'wallpaper': 'duvar kâğıdı', 'restart of Plasma': 'Plasma yeniden başlatma', 'maximized windows': 'büyütülmüş pencereler', 'panel layout': 'panel düzeni', 'terminal and Dolphin settings': 'terminal ve Dolphin ayarları',
+    'GTK and Dolphin files': 'GTK ve Dolphin dosyaları', 'Plasma': 'Plasma', 'GTK settings': 'GTK ayarları', 'installation of {}': 'kurulum: {}',
+    # the entry in the application menu
+    'Appearance': 'Görünüm', 'Change the theme of the desktop': 'Masaüstünün temasını değiştir', 'theme;desktop;dock;': 'tema;masaüstü;dock;',
+    # what happened
+    'In use: {}': 'Şimdi: {}', 'your own desktop': 'kendi masaüstün', 'Themes: {}': 'Temalar: {}', 'Change: hfk-plasma use <theme>    Your old desktop: hfk-plasma restore': 'Geçiş: hfk-plasma use <tema>    Eski masaüstü: hfk-plasma restore',
+    'installed: {}': 'kuruldu: {}', '(no icon set)': '(simge takımı yok)', '(in use; for the new version: hfk-plasma use {})': '(şu an takılı; yenisi için: hfk-plasma use {})',
+    'Your old desktop is back.': 'Eski masaüstü geri geldi.', 'Removed:': 'Silinenler:', 'The backups stay: {}': 'Yedekler duruyor: {}',
+    'The panel layout and settings from just before going back: {}': 'Dönmeden önceki panel düzeni ve ayarlar burada: {}',
+    'No theme is on, there is nothing to repair.': 'Tema takılı değil, düzeltilecek bir şey yok.', 'No theme is on. Settings that had been written back and are repaired now: {}': 'Tema takılı değil. Geri yazılmış {} ayar düzeltildi.',
+    'The new version of the dock comes when Plasma restarts: systemctl --user restart {}': "Dock'un yeni sürümü Plasma yeniden başlayınca gelir: systemctl --user restart {}",
+    'Something there was not ours or had been changed, its copy: {}': 'Orada bizim olmayan ya da değiştirilmiş bir şey vardı, kopyası burada: {}',
+    'The backup was lost, the one used last was taken instead: {}': 'Yedek kayıptı, son kullanılan yedek geri alındı: {}',
+    'Note: the window set was put on by hand before the backup; its values were left out of the backup.': 'Not: pencere takımı yedekten önce elle takılmış; onun değerleri yedeğe alınmadı.',
+    'Note: open Konsole windows may write the menu setting back when they close. If the menu shows, close them all and run again: hfk-plasma use {}': 'Not: açık Konsole pencereleri kapanırken menü ayarını geri yazabilir. Menü görünürse hepsini kapatıp yeniden: hfk-plasma use {}',
+    'Note: open Konsole windows may write the menu setting back when they close. If the menu does not come back, close them all and run once more: hfk-plasma restore': 'Not: açık Konsole pencereleri kapanırken menü ayarını geri yazabilir. Menü gelmezse hepsini kapatıp bir kez daha: hfk-plasma restore',
+    'Warning: the icon set of {} is unfinished and was left out. Install again when it is done.': 'Uyarı: {} simge takımı yarım, atlandı. Bitince yeniden kur.',
+    'Warning: the links of the icon set could not be made: {}': 'Uyarı: simge bağlantıları kurulamadı: {}',
+    'Warning: a choice in System Settings cannot be noticed: {}': 'Uyarı: Sistem Ayarları seçimi izlenemiyor: {}',
+    # what went wrong
+    'There is no such theme: {}\nThere are: {}': 'Böyle bir tema yok: {}\nOlanlar: {}', 'A change is under way.': 'Bir geçiş sürüyor.', 'Another hfk-plasma command is running; try again when it has ended.': 'Başka bir hfk-plasma komutu çalışıyor; bitince yeniden dene.',
+    'This step failed: {} ({})': 'Adım başarısız: {} ({})', 'Nothing was changed.': 'Hiçbir şey değiştirilmedi.', 'There is no backup: no theme has been put on yet.': 'Yedek yok: hiçbir temaya geçilmemiş.',
+    'Not finished: {}. The desktop can be used. Try again: hfk-plasma use {}    Your old desktop: hfk-plasma restore': 'Tamamlanmayan: {}. Masaüstü kullanılabilir. Yeniden dene: hfk-plasma use {}    Eski masaüstü: hfk-plasma restore',
+    'Not finished: {}. The backup is still there ({}). Try again: hfk-plasma restore': 'Tamamlanmayan: {}. Yedek duruyor ({}). Yeniden dene: hfk-plasma restore',
+    'The theme was not put on, the old panel is still in its place. Try again: hfk-plasma use {}': 'Tema takılmadı, eski panel yerinde duruyor. Yeniden dene: hfk-plasma use {}',
+    'The panels may be half changed. Your old desktop is in the backup: hfk-plasma restore    Try again: hfk-plasma use {}': 'Paneller yarım kalmış olabilir. Eski masaüstün yedekte: hfk-plasma restore    Yeniden dene: hfk-plasma use {}',
+    'Missing from the backup: {}. Nothing was changed. To go back all the same: hfk-plasma restore --allow-missing (your own settings in that file do not come back)':
+        'Yedekte eksik: {}. Hiçbir şey değiştirilmedi. Yine de dönmek için: hfk-plasma restore --allow-missing (o dosyadaki kendi ayarların gelmez)',
+    'The backup is missing: {}. Nothing was changed. There is an older one, without what you changed after it: {}. To go back to that one: hfk-plasma restore --allow-missing':
+        'Yedek kayıp: {}. Hiçbir şey değiştirilmedi. Daha eski bir yedek var, ondan sonra değiştirdiklerin içinde yok: {}. Ona dönmek için: hfk-plasma restore --allow-missing',
+    '{} is another program. Nothing was installed; move or rename it.': '{} başka bir program. Hiçbir şey kurulmadı; onu taşı ya da yeniden adlandır.',
+    'This program works only with the usual folders (~/.config, ~/.local). Nothing was done: {}': 'Bu program yalnız olağan klasörlerle çalışır (~/.config, ~/.local). Hiçbir şey yapılmadı: {}',
+    'a setting could not be read: {} {}': 'ayar okunamadı: {} {}', 'this file is damaged: {}': 'dosya bozuk: {}', 'not in the backup: {}': 'yedekte yok: {}', 'unexpected id {}': 'beklenmeyen kimlik {}',
+    'there is no window set; first run: python3 windows/make.py {} {}': 'pencere takımı yok; önce: python3 windows/make.py {} {}', 'missing from the design: {}': 'tasarımda eksik: {}',
+    'Plasma did not answer: {}': 'Plasma yanıt vermedi: {}', 'Plasma did not accept the command: {}': 'Plasma komutu kabul etmedi: {}', 'Plasma did not end': 'Plasma kapanmadı',
+    'Plasma did not start. By hand: systemctl --user restart {}': 'Plasma açılmadı. Elle: systemctl --user restart {}', 'KWin did not answer: {}': 'KWin yanıt vermedi: {}',
+    'Plasma has restarted but the panels are not as expected: {}': 'Plasma yeniden başladı ama paneller beklenen gibi değil: {}', 'no panel': 'panel yok', 'the new dock did not open': 'yeni dock açılmadı',
+    'it is not known what has become of the panels': 'panellerin ne durumda olduğu bilinmiyor', 'the Plasma style could not be changed: {}': 'Plasma stili değiştirilemedi: {}',
+    'the color file is missing or damaged': 'renk dosyası yok veya bozuk', 'not deleted, the name is not one of ours: {}': 'silinmedi, adı bize ait değil: {}',
+}}
+
+def usage(a): print(say('Unknown: {}', ' '.join(a)), say(USAGE), sep='\n', file=sys.stderr); sys.exit(2)
+def main(a):
+    if a in (['-h'], ['--help']): print(say(HELP)); return
+    given = a; wait = '--wait' in a; news = '--notify' in a; a = [x for x in a if x not in ('--wait', '--notify', '--allow-missing')]
+    how = {'use': len(a) == 2, 'install': len(a) > 1, '--start': len(a) == 2}.get(a[0], len(a) == 1 and a[0] in ('restore', 'uninstall', 'picker', '--json', '--seen', '--watch')) if a else not given
+    if not how or ANYWAY and a[0] not in ('restore', 'uninstall') or (wait and a[0] not in ('use', 'restore')) or (news and not wait and a[0] != '--start'): usage(given)
+    if x := [f'{k}={v}' for k, d in (('XDG_CONFIG_HOME', CFG), ('XDG_DATA_HOME', SH), ('XDG_STATE_HOME', H/'.local/state')) if (v := os.environ.get(k, '')).startswith('/') and os.path.realpath(v) != os.path.realpath(d)]:
+        sys.exit(say('This program works only with the usual folders (~/.config, ~/.local). Nothing was done: {}', ', '.join(x)))
+    if not a:
+        print(say('In use: {}', now() or say('your own desktop'))); print(say('Themes: {}', ', '.join(names()))); print(say('Change: hfk-plasma use <theme>    Your old desktop: hfk-plasma restore')); return
+    if a[0] == '--json': report(); return
+    if a[0] == '--seen': alive() or (OWN/'status.json').unlink(missing_ok=True); return   # one that is under way stays
+    if a[0] == 'picker': OWN.mkdir(parents=True, exist_ok=True); window(); return
+    if a[0] == '--start': start_change(a[1], news); return
+    wait = wait or a[0] == '--watch'
+    for s in (signals.SIGTERM, signals.SIGHUP):   # end like after an error: a stopped Plasma is started again on the way out
+        if signals.getsignal(s) != signals.SIG_IGN: signals.signal(s, lambda s, _: (signals.signal(s, signals.SIG_IGN), sys.exit(1)))
+    if wait and status().get('state') == 'running' and 'pid' not in status(): tell(**{**status(), 'pid': os.getpid()})   # queued: not to be forgotten while it waits
+    OWN.mkdir(parents=True, exist_ok=True); lock = open(OWN/'lock', 'w')
+    try: fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+    except OSError: sys.exit(say('Another hfk-plasma command is running; try again when it has ended.'))
+    if a[0] == 'install':
+        if (ME.exists() or ME.is_symlink()) and not is_ours(ME): raise Fail(say('{} is another program. Nothing was installed; move or rename it.', ME))
+        if not ME.exists(): put_me()   # first, so that an installation that breaks off can be removed; one that is there stays until the rest has worked
+        for d in a[1:]: step(say('installation of {}', Path(d).name), install, d)
+        if done: step(say('Appearance'), install_picker, Path(a[1]).resolve().parent.parent)
+        if failed: sys.exit(1)
+        put_me()
+    elif a[0] == '--watch': follow()
+    elif a[0] == 'uninstall': remove()
+    elif a[0] == 'use' and a[1] not in names(): no_theme(a[1])
+    else:
+        target = a[-1]
+        try: begin(target, back) if a[0] == 'restore' else begin(target, switch, target)
+        except SystemExit:
+            if news and (a[0] == 'restore' or now() == target): window(True)   # the panel with the picker went away with the old dock
+            raise
+try: main(sys.argv[1:])
+except Fail as e: sys.exit(str(e))

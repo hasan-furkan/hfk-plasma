@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=HFK
+X-KDE-PluginInfo-Name=hfk
+
+[ContrastEffect]
+enabled=false
+
+[BlurBehindEffect]
+enabled=false
+
+[AdaptiveTransparency]
+enabled=false

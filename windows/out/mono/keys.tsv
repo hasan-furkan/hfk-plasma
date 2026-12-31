@@ -1,0 +1,41 @@
+# file	group	key	value
+.config/kwinrc	org.kde.kdecoration2	library	org.kde.kwin.aurorae.v2
+.config/kwinrc	org.kde.kdecoration2	theme	__aurorae__svg__hfk-mono
+.config/kwinrc	org.kde.kdecoration2	BorderSize	Normal
+.config/kwinrc	org.kde.kdecoration2	BorderSizeAuto	false
+.config/kwinrc	org.kde.kdecoration2	ButtonsOnLeft	
+.config/kwinrc	org.kde.kdecoration2	ButtonsOnRight	IAX
+.config/kdeglobals	Colors:Header	BackgroundNormal	22,23,25
+.config/kdeglobals	Colors:Header][Inactive	BackgroundNormal	22,23,25
+.config/kdeglobals	WM	activeBackground	22,23,25
+.config/kdeglobals	WM	inactiveBackground	22,23,25
+.config/kdeglobals	General	font	Space Grotesk,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+.config/kdeglobals	General	menuFont	Space Grotesk,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+.config/kdeglobals	General	toolBarFont	Space Grotesk,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+.config/kdeglobals	General	smallestReadableFont	Space Grotesk,9,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+.config/kdeglobals	General	fixed	IBM Plex Mono,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+.config/kdeglobals	WM	activeFont	Space Grotesk,10,-1,5,500,0,0,0,0,0,0,0,0,0,0,1
+.config/breezerc	Style	ScrollBarAddLineButtons	0
+.config/breezerc	Style	ScrollBarSubLineButtons	0
+.config/breezerc	Style	ToolBarDrawItemSeparator	false
+.config/breezerc	Style	DockWidgetDrawFrame	false
+.config/breezerc	Style	SidePanelDrawFrame	false
+.config/konsolerc	Desktop Entry	DefaultProfile	Hfk-mono.profile
+.config/konsolerc	MainWindow	MenuBar	Disabled
+.config/konsolerc	KonsoleWindow	RememberWindowSize	true
+.config/konsolerc	TabBar	TabBarVisibility	ShowTabBarWhenNeeded
+.config/konsolerc	TabBar	TabBarPosition	Top
+.config/konsolerc	TabBar	ExpandTabWidth	false
+.config/konsolerc	TabBar	NewTabButton	false
+.config/konsolerc	TabBar	CloseTabButton	None
+.config/konsolerc	TabBar	SearchTabsButton	HideSearchTabsButton
+.config/konsolerc	TabBar	TabBarUseUserStyleSheet	true
+.config/konsolerc	TabBar	TabBarUserStyleSheetFile	file://@HOME@/.local/share/konsole/Hfk-mono-tabs.css
+.local/state/konsolestaterc	MainWindow	State	AAAA/wAAAAD9AAAAAQAAAAAAAAAAAAAAAPwCAAAAAvsAAAAcAFMAUwBIAE0AYQBuAGEAZwBlAHIARABvAGMAawAAAAAA/////wAAAREA////+wAAACIAUQB1AGkAYwBrAEMAbwBtAG0AYQBuAGQAcwBEAG8AYwBrAAAAAAD/////AAABcgD///8AAAOLAAAB/gAAAAQAAAAEAAAACAAAAAj8AAAAAQAAAAIAAAACAAAAFgBtAGEAaQBuAFQAbwBvAGwAQgBhAHIAAAAAAP////8AAAAAAAAAAAAAABwAcwBlAHMAcwBpAG8AbgBUAG8AbwBsAGIAYQByAAAAAAD/////AAAAAAAAAAA=
+.config/dolphinrc	MainWindow	MenuBar	Disabled
+.config/dolphinrc	MainWindow][Toolbar mainToolBar	ToolButtonStyle	IconOnly
+.config/dolphinrc	General	ShowStatusBar	FullWidth
+.config/dolphinrc	General	ShowZoomSlider	false
+.config/dolphinrc	IconsMode	IconSize	64
+.config/dolphinrc	IconsMode	PreviewSize	64
+.config/dolphinrc	PlacesPanel	IconSize	22

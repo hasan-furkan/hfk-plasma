@@ -1,0 +1,12 @@
+/* tab bar of the terminal, shown from the second tab on: quiet text, the open tab is a pill like the pieces of the dock */
+QTabBar { background: #101622; border: none; qproperty-drawBase: 0; }
+QTabBar::tab { background: transparent; color: #9aa3b4; border: 1px solid transparent; border-radius: 13px; padding: 0px 14px; margin: 2px 2px 6px 4px; min-width: 90px; max-width: 260px; height: 24px; }
+QTabBar::tab:hover { background: #1d232e; color: #eceaec; }
+QTabBar::tab:selected { background: #282d38; border-color: #353a44; color: #eceaec; }
+QTabBar::tear { width: 0px; }
+/* scroll bar without Breeze's dividing line: a thin thumb on the colour of the terminal */
+QScrollBar:vertical { background: #101622; border: none; width: 12px; margin: 0px; }
+QScrollBar::handle:vertical { background: #333842; border-radius: 3px; min-height: 36px; margin: 4px 1px 4px 5px; }
+QScrollBar::handle:vertical:hover { background: #5f626b; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }

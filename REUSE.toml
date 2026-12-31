@@ -1,0 +1,13 @@
+# Which licence holds for which file (https://reuse.software). The last matching table counts.
+version = 1
+
+[[annotations]]
+path = "**"
+SPDX-FileCopyrightText = "2026 HFK"
+SPDX-License-Identifier = "MIT"
+
+# Made with an AI image generator. previews show the themes with these pictures behind them.
+[[annotations]]
+path = ["wallpapers/**", "designs/*/wallpaper.png", "designs/*/preview.png", "designs/*/preview-large.jpg"]
+SPDX-FileCopyrightText = "NONE CLAIMED: generated for HFK in 2026 with OpenAI gpt-image, see NOTICE.md"
+SPDX-License-Identifier = "LicenseRef-Generated-Pictures"

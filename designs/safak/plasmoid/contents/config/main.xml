@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<kcfg xmlns="http://www.kde.org/standards/kcfg/1.0"><kcfgfile name=""/><group name="General">
+<entry name="openModule" type="String"><default></default></entry>
+<entry name="demo" type="Bool"><default>false</default></entry>
+<!-- panels also open when the pointer rests on a piece -->
+<entry name="hoverOpen" type="Bool"><default>true</default></entry>
+<entry name="pinned" type="StringList"><default></default></entry>
+</group></kcfg>

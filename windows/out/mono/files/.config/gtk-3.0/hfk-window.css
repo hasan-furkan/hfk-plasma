@@ -1,0 +1,45 @@
+/* HFK mono: windows that draw their own title bar (GTK 3) */
+decoration { border-radius: 14px 14px 0 0; box-shadow: 0 12px 32px rgba(0,0,0,.50), 0 3px 9px rgba(0,0,0,.30), 0 0 0 1px rgba(255,255,255,.11); }
+decoration:backdrop { box-shadow: 0 10px 26px rgba(0,0,0,.34), 0 0 0 1px rgba(255,255,255,.08); }
+.maximized decoration, .fullscreen decoration, .tiled decoration { border-radius: 0; box-shadow: none; }
+headerbar, .titlebar:not(headerbar) { min-height: 38px; padding: 0 8px; border: none; border-radius: 14px 14px 0 0; color: #f3f3f0;
+  background-color: #161719; background-image: linear-gradient(to bottom, #222325, #161719); box-shadow: inset 0 1px rgba(255,255,255,.12); }
+headerbar:backdrop, .titlebar:not(headerbar):backdrop { color: #7b7f82; background-color: #161719; background-image: linear-gradient(to bottom, #1d1e20, #161719); }
+.maximized headerbar, .maximized .titlebar, .fullscreen headerbar { border-radius: 0; box-shadow: none; }
+headerbar .title { font-weight: 500; }
+window headerbar button.titlebutton, window .titlebar button.titlebutton { min-width: 26px; min-height: 26px; padding: 0; margin: 0 2px;
+  border: none; border-radius: 13px; box-shadow: none; background-color: transparent;
+  background-repeat: no-repeat; background-position: center; background-size: 26px 26px; -gtk-icon-shadow: none; transition: 140ms; }
+window headerbar button.titlebutton image, window .titlebar button.titlebutton image { opacity: 0; }
+window headerbar button.titlebutton.close { background-image: url("hfk/close-active.svg"); }
+window headerbar button.titlebutton.close:backdrop { background-image: url("hfk/close-inactive.svg"); }
+window headerbar button.titlebutton.close:hover { background-image: url("hfk/close-hover.svg"); }
+window headerbar button.titlebutton.close:backdrop:hover { background-image: url("hfk/close-hover.svg"); }
+window headerbar button.titlebutton.close:active { background-image: url("hfk/close-pressed.svg"); }
+window headerbar button.titlebutton.maximize { background-image: url("hfk/maximize-active.svg"); }
+window headerbar button.titlebutton.maximize:backdrop { background-image: url("hfk/maximize-inactive.svg"); }
+window headerbar button.titlebutton.maximize:hover { background-image: url("hfk/maximize-hover.svg"); }
+window headerbar button.titlebutton.maximize:backdrop:hover { background-image: url("hfk/maximize-hover.svg"); }
+window headerbar button.titlebutton.maximize:active { background-image: url("hfk/maximize-pressed.svg"); }
+window headerbar button.titlebutton.minimize { background-image: url("hfk/minimize-active.svg"); }
+window headerbar button.titlebutton.minimize:backdrop { background-image: url("hfk/minimize-inactive.svg"); }
+window headerbar button.titlebutton.minimize:hover { background-image: url("hfk/minimize-hover.svg"); }
+window headerbar button.titlebutton.minimize:backdrop:hover { background-image: url("hfk/minimize-hover.svg"); }
+window headerbar button.titlebutton.minimize:active { background-image: url("hfk/minimize-pressed.svg"); }
+window .titlebar button.titlebutton.close { background-image: url("hfk/close-active.svg"); }
+window .titlebar button.titlebutton.close:backdrop { background-image: url("hfk/close-inactive.svg"); }
+window .titlebar button.titlebutton.close:hover { background-image: url("hfk/close-hover.svg"); }
+window .titlebar button.titlebutton.close:backdrop:hover { background-image: url("hfk/close-hover.svg"); }
+window .titlebar button.titlebutton.close:active { background-image: url("hfk/close-pressed.svg"); }
+window .titlebar button.titlebutton.maximize { background-image: url("hfk/maximize-active.svg"); }
+window .titlebar button.titlebutton.maximize:backdrop { background-image: url("hfk/maximize-inactive.svg"); }
+window .titlebar button.titlebutton.maximize:hover { background-image: url("hfk/maximize-hover.svg"); }
+window .titlebar button.titlebutton.maximize:backdrop:hover { background-image: url("hfk/maximize-hover.svg"); }
+window .titlebar button.titlebutton.maximize:active { background-image: url("hfk/maximize-pressed.svg"); }
+window .titlebar button.titlebutton.minimize { background-image: url("hfk/minimize-active.svg"); }
+window .titlebar button.titlebutton.minimize:backdrop { background-image: url("hfk/minimize-inactive.svg"); }
+window .titlebar button.titlebutton.minimize:hover { background-image: url("hfk/minimize-hover.svg"); }
+window .titlebar button.titlebutton.minimize:backdrop:hover { background-image: url("hfk/minimize-hover.svg"); }
+window .titlebar button.titlebutton.minimize:active { background-image: url("hfk/minimize-pressed.svg"); }
+window.maximized headerbar button.titlebutton.maximize { background-image: url("hfk/restore-active.svg"); }
+window.maximized headerbar button.titlebutton.maximize:hover { background-image: url("hfk/restore-hover.svg"); }

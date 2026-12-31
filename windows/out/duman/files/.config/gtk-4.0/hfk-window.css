@@ -1,0 +1,52 @@
+/* HFK duman: windows that draw their own title bar (GTK 4), and the named colours libadwaita programs read */
+@define-color window_bg_color #1a1c1f;
+@define-color window_fg_color #eceae5;
+@define-color view_bg_color #131517;
+@define-color view_fg_color #eceae5;
+@define-color headerbar_bg_color #1a1c1f;
+@define-color headerbar_fg_color #eceae5;
+@define-color headerbar_backdrop_color #1a1c1f;
+@define-color sidebar_bg_color #1a1c1f;
+@define-color sidebar_fg_color #eceae5;
+@define-color sidebar_backdrop_color #1a1c1f;
+@define-color card_bg_color #2b2e33;
+@define-color card_fg_color #eceae5;
+@define-color dialog_bg_color #1a1c1f;
+@define-color dialog_fg_color #eceae5;
+@define-color popover_bg_color #222529;
+@define-color popover_fg_color #eceae5;
+@define-color accent_color #dea05a;
+@define-color accent_bg_color #be8442;
+@define-color accent_fg_color #18140f;
+@define-color destructive_color #de7064;
+@define-color success_color #96be88;
+@define-color warning_color #e6b05c;
+@define-color error_color #de7064;
+
+window.csd { border-radius: 14px; box-shadow: 0 12px 32px rgba(0,0,0,.50), 0 3px 9px rgba(0,0,0,.30), 0 0 0 1px rgba(255,255,255,.11); }
+window.csd:backdrop { box-shadow: 0 10px 26px rgba(0,0,0,.34), 0 0 0 1px rgba(255,255,255,.08); }
+window.csd.maximized, window.csd.fullscreen, window.csd.tiled { border-radius: 0; box-shadow: none; }
+headerbar { min-height: 38px; border: none; color: #eceae5; background-color: #1a1c1f; background-image: linear-gradient(to bottom, #26272a, #1a1c1f); box-shadow: inset 0 1px rgba(255,255,255,.12); }
+headerbar:backdrop { color: #828589; background-image: none; }
+window.maximized headerbar { box-shadow: none; }
+windowcontrols > button { min-width: 26px; min-height: 26px; padding: 0; margin: 0 2px;
+  border: none; border-radius: 13px; box-shadow: none; background-color: transparent;
+  background-repeat: no-repeat; background-position: center; background-size: 26px 26px; transition: 140ms; }
+windowcontrols > button > image { opacity: 0; }
+windowcontrols > button.close { background-image: url("hfk/close-active.svg"); }
+windowcontrols > button.close:backdrop { background-image: url("hfk/close-inactive.svg"); }
+windowcontrols > button.close:hover { background-image: url("hfk/close-hover.svg"); }
+windowcontrols > button.close:backdrop:hover { background-image: url("hfk/close-hover.svg"); }
+windowcontrols > button.close:active { background-image: url("hfk/close-pressed.svg"); }
+windowcontrols > button.maximize { background-image: url("hfk/maximize-active.svg"); }
+windowcontrols > button.maximize:backdrop { background-image: url("hfk/maximize-inactive.svg"); }
+windowcontrols > button.maximize:hover { background-image: url("hfk/maximize-hover.svg"); }
+windowcontrols > button.maximize:backdrop:hover { background-image: url("hfk/maximize-hover.svg"); }
+windowcontrols > button.maximize:active { background-image: url("hfk/maximize-pressed.svg"); }
+windowcontrols > button.minimize { background-image: url("hfk/minimize-active.svg"); }
+windowcontrols > button.minimize:backdrop { background-image: url("hfk/minimize-inactive.svg"); }
+windowcontrols > button.minimize:hover { background-image: url("hfk/minimize-hover.svg"); }
+windowcontrols > button.minimize:backdrop:hover { background-image: url("hfk/minimize-hover.svg"); }
+windowcontrols > button.minimize:active { background-image: url("hfk/minimize-pressed.svg"); }
+window.maximized windowcontrols > button.maximize { background-image: url("hfk/restore-active.svg"); }
+window.maximized windowcontrols > button.maximize:hover { background-image: url("hfk/restore-hover.svg"); }

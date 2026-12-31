@@ -1,0 +1,1 @@
+{"KPlugin":{"Id":"org.hfk.appearance","Name":"Appearance","Name[tr]":"Görünüm","Description":"Change the theme of the desktop","Description[tr]":"Masaüstünün temasını değiştir","Icon":"preferences-desktop-theme-global","Version":"0.1"},"KPackageStructure":"Plasma/Applet","X-Plasma-API-Minimum-Version":"6.0","NoDisplay":true}

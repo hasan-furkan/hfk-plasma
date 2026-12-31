@@ -1,0 +1,13 @@
+Generated pictures
+
+These pictures were made with an AI image generator (ChatGPT, OpenAI's
+gpt-image) from written descriptions, and in part enlarged, turned over,
+cleaned or darkened by scripts in this repository.
+
+Whether such a picture is protected by copyright, and whose it would be, is
+unsettled and differs from country to country. HFK therefore does not claim
+that a copyright exists and does not promise that nobody else has rights in
+them. The generator may give other people similar pictures. They are not
+covered by the MIT License of this repository.
+
+They come as they are, without any warranty.
