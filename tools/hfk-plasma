@@ -152,6 +152,13 @@ class Conf:
         else: l[i] = line
     def text(self): return '\n'.join((f'[{n}]\n' if n else '') + ''.join(x + '\n' for x in l) for n, l in self.g.items())
 
+def address(p):
+    """as file://…; only what would end the path is written another way, a space or ö stays as KDE writes it"""
+    return 'file://' + str(p).replace('%', '%25').replace('#', '%23').replace('?', '%3F')
+def own(p=None):
+    """our folder, for its owner alone: a copy of a settings file can be readable for all where the folder it came from was not"""
+    p = p or OWN; p.mkdir(parents=True, exist_ok=True); p.chmod(0o700); return p
+
 def signal(path, name, *a): run('gdbus', 'emit', '--session', '--object-path', path, '--signal', name, *a)
 def edit(rel, change):
     """change(conf) works on the file; it is written only when something differs, then KDE's own change signal goes out"""
@@ -347,7 +354,7 @@ def install(d):
     d = Path(d).resolve(); n = d.name; meta = json.loads((d/'plasmoid/metadata.json').read_text())['KPlugin']; pid = meta['Id']; root = d.parent.parent
     if pid != 'org.hfk.dock.' + n: raise Fail(say('unexpected id {}', pid))
     w = root/'windows/out'/n
-    if not (w/'keys.tsv').exists(): raise Fail(say('there is no window set; first run: python3 windows/make.py {} {}', f'designs/{n}', f'windows/out/{n}'))
+    if not (w/'keys.tsv').exists(): raise Fail(say('the window set is missing: {}', f'windows/out/{n}'))
     int((d/'panel-height').read_text()); lost = [f for f in ('wallpaper.png', 'preview.png', 'preview-large.jpg') if not (d/f).exists() or not (d/f).stat().st_size]
     if lost: raise Fail(say('missing from the design: {}', ', '.join(lost)))
     o = OWN/'themes'/n; p = SH/'plasma/plasmoids'/pid; shell_pid = run('pgrep', '-u', str(os.getuid()), '-x', 'plasmashell').stdout.split(); dsts = places(n, w)
@@ -614,7 +621,7 @@ def put_dock(n):
     if not (new or old or gone or up or again): return False, bool(e.get('restart'))
     if now() and (gone or any(len(p['w']) > 1 for p in before if p['id'] in old)): save_present()   # made while a theme was on: not in the backup
     note(touched=True, restart=[*old, *gone] or [0] if gone or again else e.get('restart'), bar={'id': bar.get('id', tray), 'gone': True} if gone else {**bar, 'gone': False} if again and bar else e.get('bar'))
-    # one script for everything: with two docks at the bottom for a second, KWin forgot the space of the new one (measured, 2026-12-30).
+    # one script for everything: with two docks at the bottom for a second, KWin forgot the space of the new one (measured).
     # The new one is made and checked first; nothing is taken away before
     made = 'var n=new Panel;%s n.location="bottom"; n.height=%d; n.alignment="center"; n.lengthMode="fill"; n.floating=false; n.hiding="none"; n.addWidget("org.hfk.dock.%s");' % (f' n.screen={screen};' if screen else '', h, n) if new else f'var n=panelById({mine});'
     try: ok = shell(made + '''
@@ -632,15 +639,15 @@ if(!n || !n.widgets().some(function(w){ return w.type=="org.hfk.dock.%s"; })) { 
         if not ok: raise Half(say('it is not known what has become of the panels'))
     return True, bool(gone or again or e.get('restart'))
 def wallpaper(n):
-    shell('''var u="file://%s"; desktops().forEach(function(d){ d.currentConfigGroup=["Wallpaper","org.kde.image","General"];
-  if(d.wallpaperPlugin!="org.kde.image" || d.readConfig("Image")!=u){ d.wallpaperPlugin="org.kde.image"; d.currentConfigGroup=["Wallpaper","org.kde.image","General"]; d.writeConfig("Image",u); d.reloadConfig(); } }); done(1);''' % (OWN/'themes'/n/'wallpaper.png'))
+    shell('''var u=%s; desktops().forEach(function(d){ d.currentConfigGroup=["Wallpaper","org.kde.image","General"];
+  if(d.wallpaperPlugin!="org.kde.image" || d.readConfig("Image")!=u){ d.wallpaperPlugin="org.kde.image"; d.currentConfigGroup=["Wallpaper","org.kde.image","General"]; d.writeConfig("Image",u); d.reloadConfig(); } }); done(1);''' % json.dumps(address(OWN/'themes'/n/'wallpaper.png')))
 
 FIT = """for (const w of workspace.windowList()) { if (!w.normalWindow || w.fullScreen || w.maximizeMode != 3) continue;
   const a = workspace.clientArea(KWin.MaximizeArea, w), g = w.frameGeometry;
   if (Math.abs(g.height - a.height) > 1 || Math.abs(g.y - a.y) > 1) { const m = w.minimized; w.setMaximize(false, false); w.setMaximize(true, true); w.minimized = m; } }"""
 def kwin(path, m, *a): return run('gdbus', 'call', '--session', '-d', 'org.kde.KWin', '-o', path, '-m', m, *a)
 def fit():
-    """a maximised window that did not follow the change of the bar is maximised again (seen with Herdr, 2026-12-30)"""
+    """a maximised window that did not follow the change of the bar is maximised again"""
     time.sleep(2); script('fit', FIT)
 def script(name, text):
     f = OWN/(name + '.js'); f.write_text(text); n = f'hfk-{name}-{os.getpid()}'
@@ -687,7 +694,7 @@ def icons(n):
     have = (SH/'icons'/f'hfk-{n}'/'index.theme').exists()   # without a set: the user's own icons, not those of the theme before
     if put_keys(KG, {('Icons', 'Theme'): f'Theme=hfk-{n}'} if have else original(KG, lambda g, k: g == 'Icons')): tell_icons()
 def lock(n):
-    put_keys(LOCK, dict(zip(LOCKKEYS, ('WallpaperPlugin=org.kde.image', f"Image=file://{OWN/'themes'/n/'wallpaper.png'}"))))
+    put_keys(LOCK, dict(zip(LOCKKEYS, ('WallpaperPlugin=org.kde.image', f"Image={address(OWN/'themes'/n/'wallpaper.png')}"))))
 
 def switch(n):
     if n not in names(): no_theme(n)
@@ -800,8 +807,9 @@ def back(keep_panels=False):
         except Exception as x: failed.append('plasma'); print(x, file=sys.stderr)
     step('windows', fit); step('derived', derived); step('settings', keys); step('herdr', herdr, text(OWN/'herdr').strip())
     print(say('The panel layout and settings from just before going back: {}', kept))
-    if [f for f in failed if f != 'herdr']: sys.exit(say('Not finished: {}. The backup is still there ({}). Try again: hfk-plasma restore', said(failed), BACK))
+    if [f for f in failed if f not in ('herdr', 'plasma')]: sys.exit(say('Not finished: {}. The backup is still there ({}). Try again: hfk-plasma restore', said(failed), BACK))
     old = stamped('backup-restored'); BACK.rename(old); (OWN/'current').unlink(missing_ok=True); print(say('Your old desktop is back.'))
+    if 'plasma' in failed: print(say('Plasma is not running now. You will see your old desktop after the next login.')); failed.remove('plasma')   # from a text console, for example
     if p := run('pgrep', '-u', str(os.getuid()), '-x', 'konsole').stdout: write(old/'open-konsoles', p); print(say('Note: open Konsole windows may write the menu setting back when they close. If the menu does not come back, close them all and run once more: hfk-plasma restore'))
 
 # ---- removing everything
@@ -829,9 +837,9 @@ def remove():
     p = CFG/'plasmawindowed-appletsrc'; c = Conf(p)   # and an empty containment here; with anything else in it the file stays
     if c.g and all(re.fullmatch(r'Containments\]\[\d+', n) and all(re.match(r'(activityId=$|formfactor=0$|lastScreen=-1$|location=0$|wallpaperplugin=org\.kde\.image$)', x) for x in l) for n, l in c.g.items()): p.unlink()
     systemctl('daemon-reload')
-    for b in OWN.glob('backup*'): keep.mkdir(parents=True, exist_ok=True); shutil.move(b, free(keep/b.name))
+    for b in OWN.glob('backup*'): own(keep); shutil.move(b, free(keep/b.name))
     for b in (OWN/'pinned.conf', OWN/'choices.conf', CFG/'hfk-desktop.ini'):   # chosen in our docks
-        if b.exists(): keep.mkdir(parents=True, exist_ok=True); shutil.copy2(b, keep/b.name)
+        if b.exists(): own(keep); shutil.copy2(b, keep/b.name)
     away(CFG/'hfk-desktop.ini'); away(OWN)
     if is_ours(ME): away(ME)
     for p in sorted(parents, key=lambda p: -len(p.parts)):
@@ -902,8 +910,9 @@ Ayrıntı: hfk-plasma --help''',
     '{} is another program. Nothing was installed; move or rename it.': '{} başka bir program. Hiçbir şey kurulmadı; onu taşı ya da yeniden adlandır.',
     'This program works only with the usual folders (~/.config, ~/.local). Nothing was done: {}': 'Bu program yalnız olağan klasörlerle çalışır (~/.config, ~/.local). Hiçbir şey yapılmadı: {}',
     'a setting could not be read: {} {}': 'ayar okunamadı: {} {}', 'this file is damaged: {}': 'dosya bozuk: {}', 'not in the backup: {}': 'yedekte yok: {}', 'unexpected id {}': 'beklenmeyen kimlik {}',
-    'there is no window set; first run: python3 windows/make.py {} {}': 'pencere takımı yok; önce: python3 windows/make.py {} {}', 'missing from the design: {}': 'tasarımda eksik: {}',
+    'the window set is missing: {}': 'pencere takımı eksik: {}', 'missing from the design: {}': 'tasarımda eksik: {}',
     'Plasma did not answer: {}': 'Plasma yanıt vermedi: {}', 'Plasma did not accept the command: {}': 'Plasma komutu kabul etmedi: {}', 'Plasma did not end': 'Plasma kapanmadı',
+    'Plasma is not running now. You will see your old desktop after the next login.': 'Plasma şu an çalışmıyor. Eski masaüstün bir sonraki oturumda görünür.',
     'Plasma did not start. By hand: systemctl --user restart {}': 'Plasma açılmadı. Elle: systemctl --user restart {}', 'KWin did not answer: {}': 'KWin yanıt vermedi: {}',
     'Plasma has restarted but the panels are not as expected: {}': 'Plasma yeniden başladı ama paneller beklenen gibi değil: {}', 'no panel': 'panel yok', 'the new dock did not open': 'yeni dock açılmadı',
     'it is not known what has become of the panels': 'panellerin ne durumda olduğu bilinmiyor', 'the Plasma style could not be changed: {}': 'Plasma stili değiştirilemedi: {}',
@@ -922,13 +931,13 @@ def main(a):
         print(say('In use: {}', now() or say('your own desktop'))); print(say('Themes: {}', ', '.join(names()))); print(say('Change: hfk-plasma use <theme>    Your old desktop: hfk-plasma restore')); return
     if a[0] == '--json': report(); return
     if a[0] == '--seen': alive() or (OWN/'status.json').unlink(missing_ok=True); return   # one that is under way stays
-    if a[0] == 'picker': OWN.mkdir(parents=True, exist_ok=True); window(); return
+    if a[0] == 'picker': own(); window(); return
     if a[0] == '--start': start_change(a[1], news); return
     wait = wait or a[0] == '--watch'
     for s in (signals.SIGTERM, signals.SIGHUP):   # end like after an error: a stopped Plasma is started again on the way out
         if signals.getsignal(s) != signals.SIG_IGN: signals.signal(s, lambda s, _: (signals.signal(s, signals.SIG_IGN), sys.exit(1)))
     if wait and status().get('state') == 'running' and 'pid' not in status(): tell(**{**status(), 'pid': os.getpid()})   # queued: not to be forgotten while it waits
-    OWN.mkdir(parents=True, exist_ok=True); lock = open(OWN/'lock', 'w')
+    own(); lock = open(OWN/'lock', 'w')
     try: fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
     except OSError: sys.exit(say('Another hfk-plasma command is running; try again when it has ended.'))
     if a[0] == 'install':

@@ -8,6 +8,6 @@ SPDX-License-Identifier = "MIT"
 
 # Made with an AI image generator. previews show the themes with these pictures behind them.
 [[annotations]]
-path = ["wallpapers/**", "designs/*/wallpaper.png", "designs/*/preview.png", "designs/*/preview-large.jpg"]
+path = ["designs/*/wallpaper.png", "designs/*/preview.png", "designs/*/preview-large.jpg"]
 SPDX-FileCopyrightText = "NONE CLAIMED: generated for HFK in 2026 with OpenAI gpt-image, see NOTICE.md"
 SPDX-License-Identifier = "LicenseRef-Generated-Pictures"

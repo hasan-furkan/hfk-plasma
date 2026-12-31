@@ -12,7 +12,7 @@ Item {
     readonly property real screenW: Screen.width
     readonly property real screenH: Screen.height
     readonly property string fixed: Plasmoid.configuration.wallpaper || ""
-    readonly property string command: "f=$(sed -n 's/^Image=//p' \"${XDG_CONFIG_HOME:-$HOME/.config}/plasma-org.kde.plasma.desktop-appletsrc\" 2>/dev/null | head -n 1); f=${f#file://}; "
+    readonly property string command: "f=$(sed -n 's/^Image=//p' \"${XDG_CONFIG_HOME:-$HOME/.config}/plasma-org.kde.plasma.desktop-appletsrc\" 2>/dev/null | head -n 1); f=$(printf %s \"${f#file://}\" | sed 's/%23/#/g; s/%3F/?/g; s/%25/%/g'); "
         + "[ -d \"$f\" ] && { d=$f/contents/images_dark; [ -d \"$d\" ] || d=$f/contents/images; f=$d/$(ls -S \"$d\" | head -n 1); }; [ -f \"$f\" ] && printf %s \"$f\""
     P5.DataSource {
         id: run
@@ -20,7 +20,7 @@ Item {
         onNewData: (name, data) => {
             disconnectSource(name)
             const path = String(data["stdout"] || "").trim()
-            if (path) w.source = "file://" + path
+            w.source = path ? encodeURI("file://" + path).replace(/#/g, "%23").replace(/\?/g, "%3F") : ""       // none: the picture is gone, or the desktop has a plain colour
         }
     }
     function look() { if (fixed) source = fixed.startsWith("/") ? "file://" + fixed : fixed; else run.connectSource(command) }

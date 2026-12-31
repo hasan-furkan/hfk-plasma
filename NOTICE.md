@@ -21,7 +21,7 @@ Whether anybody holds a copyright in an AI picture is unsettled and depends on t
 - **Breeze icons** (KDE, LGPL-3.0-or-later with KDE's clause on later versions; some files differ). Signs such as Wi-Fi, volume or arrows, and every icon we did not draw, are read from the installed Breeze while the themes run. `icons/links.py` makes links to it at install time. No Breeze file is in this repository. The preview screenshots do show some Breeze icons.
 - **Dolphin** (KDE, GPL-2.0-or-later). We ship a small file with only our tool bar; KDE's library adds it to the menus of the installed Dolphin.
 - **Plasma, KWin, Qt, Konsole, GTK**: used as installed. Some Plasma parts we use are private modules of KDE that can change with any version.
-- **Program icons and names** belong to their owners and come from the installed programs.
+- **Program icons and names** belong to their owners and come from the installed programs. The one exception is Dolphin: it gets the plain folder of our own icon sets.
 
 ## Fonts
 No font file is included; the themes only name them. Without a font the system takes another.

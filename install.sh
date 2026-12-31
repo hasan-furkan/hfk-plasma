@@ -117,6 +117,7 @@ names=${names#, }
 if [ -e "$bin/hfk-plasma" ] || [ -L "$bin/hfk-plasma" ]; then head -c 400 "$bin/hfk-plasma" 2>/dev/null | grep -q "hfk-plasma: HFK Plasma" || die other "$bin/hfk-plasma"; fi
 line installing "$names"
 out=$(python3 "$here/tools/hfk-plasma" install "${dirs[@]}" 2>&1) || { line failed >&2; echo "$out" >&2; exit 1; }
+grep -E '^(Warning|Uyar[^:]*):' <<<"$out" || true
 
 # ---- which one?
 if [ $asked = no ] && { : </dev/tty; } 2>/dev/null; then      # when this comes through a pipe, the keyboard is /dev/tty
@@ -133,7 +134,8 @@ if [ -n "$theme" ]; then
   out=$("$bin/hfk-plasma" use "$theme" 2>&1) || { line partly >&2; echo "$out" >&2; exit 1; }
   [ ! -f "$HOME/.local/share/hfk-plasma/themes/$theme/old-version-runs" ] || line update
 else
-  [ ! -s "$HOME/.local/share/hfk-plasma/current" ] || line update
+  theme=$(cat "$HOME/.local/share/hfk-plasma/current" 2>/dev/null) || theme=""
+  [ -z "$theme" ] || [ ! -f "$HOME/.local/share/hfk-plasma/themes/$theme/old-version-runs" ] || line update
   setsid -f "$bin/hfk-plasma" picker >/dev/null 2>&1 </dev/null
 fi
 echo; line done; line undo
